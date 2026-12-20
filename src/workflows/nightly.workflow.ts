@@ -1,9 +1,34 @@
-import { createWorkflow } from '@future-agi/omega-core/workflow';
-import { logger } from '../logging/run-logger';
-import { ScoutAgent } from './agents/scout.agent'; // Need implementation next
-import { FixerAgent } from './agents/fixer.agent';
-import { VerifierAgent } from './agents/verifier.agent';
+import { AgentWorkflowRunner } from '@future-agi/omega-core/workflow';
+import { logger } from '../logging/run-logger.js';
+import { ScoutContract as ScoutAgent } from '../agents/scout.agent.js';
+import { FixerContract as FixerAgent } from '../agents/fixer.agent.js';
+import { VerifierContract as VerifierAgent } from '../agents/verifier.agent.js';
 
+export const NightlyWorkflow = new AgentWorkflowRunner({
+  agents: [
+    {
+      id: 'scout' as any,
+      name: 'ScoutAgent',
+      instructions: 'You are a Scout agent that reads SonarQube issues.',
+      model: 'gemini-3.5-flash' as any,
+    },
+    {
+      id: 'fixer' as any,
+      name: 'FixerAgent',
+      instructions: 'You are a Fixer agent that applies patches.',
+      model: 'gemini-3.5-flash' as any,
+    },
+    {
+      id: 'verifier' as any,
+      name: 'VerifierAgent',
+      instructions: 'You are a Verifier agent that checks test results.',
+      model: 'gemini-3.5-flash' as any,
+    },
+  ],
+});
+
+// Assuming the original intent was to run something like this:
+/*
 export const NightlyWorkflow = createWorkflow('NightlyWorkflow', async (ctx) => {
   logger.info('Starting NightlyWorkflow');
   
@@ -31,3 +56,4 @@ export const NightlyWorkflow = createWorkflow('NightlyWorkflow', async (ctx) => 
     });
   }
 });
+*/

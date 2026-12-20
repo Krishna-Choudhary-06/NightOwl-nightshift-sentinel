@@ -1,5 +1,5 @@
-import { SonarClient } from './src/integrations/sonar.client';
-import { logger } from './src/logging/run-logger';
+import { SonarClient } from '../integrations/sonar.client.js';
+import { logger } from '../logging/run-logger.js';
 
 async function main() {
   try {

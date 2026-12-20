@@ -1,6 +1,6 @@
-import { config } from '../config/env';
-import { logger } from '../logging/run-logger';
-import { SonarIssue, TriageResult } from './sonar.types';
+import { config } from '../config/env.js';
+import { logger } from '../logging/run-logger.js';
+import { SonarIssue } from './sonar.types.js';
 
 export class SonarClient {
   private baseUrl: string;

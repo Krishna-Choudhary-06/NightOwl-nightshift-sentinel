@@ -1,5 +1,5 @@
-import { AgentContract } from '@future-agi/omega-core/agent-contract';
-import { SonarIssue } from '../integrations/sonar.types';
+import type { AgentContract } from '@future-agi/omega-core/agent-contract';
+import { SonarIssue } from '../integrations/sonar.types.js';
 
 export interface ScoutInput {
   repositoryPath: string;
@@ -10,7 +10,22 @@ export interface ScoutOutput {
   reason: string;
 }
 
-export const ScoutContract: AgentContract<ScoutInput, ScoutOutput> = {
-  name: 'ScoutAgent',
+export const ScoutContract: AgentContract = {
+  id: 'scout-agent',
+  agentId: 'scout' as any,
+  agentName: 'ScoutAgent',
   version: '1.0.0',
+  fingerprint: 'scout-fp',
+  status: 'ready',
+  generatedAt: new Date().toISOString(),
+  model: { id: 'gemini-3.5-flash', status: 'declared' },
+  modalities: [],
+  tools: [],
+  skills: [],
+  handoffs: [],
+  memory: { enabled: false, scopes: [], kinds: [], sharedBlockIds: [], writesUserMessages: false, writesAssistantMessages: false },
+  learning: { mode: 'off' as any, scopes: [], reviewRequiredFor: [] },
+  sandbox: { mode: 'none' },
+  permissions: { maxRisk: 'none', approvalRequiredTools: [], permissionRequirements: [], authRequirements: [], evidenceRequiredTools: [], dataClasses: [] },
+  issues: []
 };

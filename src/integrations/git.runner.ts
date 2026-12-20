@@ -1,5 +1,5 @@
 import { execSync } from 'child_process';
-import { logger } from '../logging/run-logger';
+import { logger } from '../logging/run-logger.js';
 import path from 'path';
 import fs from 'fs';
 

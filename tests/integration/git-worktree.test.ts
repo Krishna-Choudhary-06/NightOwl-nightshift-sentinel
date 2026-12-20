@@ -1,4 +1,4 @@
-import { GitRunner } from '../../src/integrations/git.runner';
+import { GitRunner } from '../../src/integrations/git.runner.js';
 import fs from 'fs';
 import path from 'path';
 

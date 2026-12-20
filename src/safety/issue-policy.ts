@@ -1,4 +1,4 @@
-import { SonarIssue, TriageResult } from './sonar.types';
+import { SonarIssue, TriageResult } from '../integrations/sonar.types.js';
 
 export class IssuePolicy {
   static triage(issue: SonarIssue): TriageResult {
