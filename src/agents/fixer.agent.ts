@@ -5,6 +5,7 @@ import { tool } from '@future-agi/omega-core/framework';
 import { config } from '../config/env.js';
 import { GitRunner } from '../integrations/git.runner.js';
 import { TirionRunner } from '../integrations/tirion.runner.js';
+import { logger } from '../logging/run-logger.js';
 import type { SonarIssue } from '../integrations/sonar.types.js';
 import { makeRepairIdempotencyKey, RepairLedger } from '../state/repair-ledger.js';
 import type { ScoutOutput } from './scout.agent.js';
@@ -30,6 +31,7 @@ export async function fixSelectedIssue(
   tirionRunner: TirionRunner = new TirionRunner(),
   ledger?: RepairLedger,
 ): Promise<FixerOutput> {
+  logger.info('Fixer started.', { issueKey: input.selectedIssue?.key ?? null });
   const baseFields = {
     baseCommitSha: input.baseCommitSha,
     ledgerPath: input.ledgerPath,
@@ -38,6 +40,7 @@ export async function fixSelectedIssue(
   };
 
   if (!input.selectedIssue) {
+    logger.info('Fixer skipped: Scout did not select an issue.');
     return {
       success: false,
       status: 'skipped',
@@ -60,6 +63,10 @@ export async function fixSelectedIssue(
   if (activeLedger && baseCommitSha) {
     const existing = await activeLedger.get(input.selectedIssue.key, baseCommitSha);
     if (existing) {
+      logger.info('RepairLedger prevented a repeated Fixer invocation.', {
+        issueKey: input.selectedIssue.key,
+        status: existing.status,
+      });
       const reason = existing.status === 'started'
         ? `Repair ${existing.idempotencyKey} is marked started and its external effect is indeterminate; skipping without repeating.`
         : `Repair ${existing.idempotencyKey} already has recorded status '${existing.status}'; skipping without repeating.`;
@@ -83,7 +90,12 @@ export async function fixSelectedIssue(
   const issueSlug = input.selectedIssue.key.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '');
   const runSuffix = `${Date.now()}-${randomUUID().slice(0, 8)}`;
   const branchName = `nightowl-${issueSlug || 'issue'}-${runSuffix}`;
-  const worktreePath = path.join(repositoryPath, '.nightowl', 'worktrees', branchName);
+  const worktreePath = path.join(
+    path.dirname(repositoryPath),
+    '.nightowl-worktrees',
+    path.basename(repositoryPath),
+    branchName,
+  );
 
   if (activeLedger && baseCommitSha) {
     await activeLedger.record({
@@ -112,21 +124,33 @@ export async function fixSelectedIssue(
       `Issue data: ${JSON.stringify(input.selectedIssue)}`,
     ].join('\n');
 
+    logger.info('Fixer invoking Tirion in isolated worktree.', {
+      issueKey: input.selectedIssue.key,
+      branchName,
+      worktreePath,
+    });
     result = await tirionRunner.run(prompt, worktreePath, config.maxTirionSeconds);
     changedFiles = git.getChangedFiles(worktreePath);
   } catch (error) {
     if (activeLedger && baseCommitSha) {
       const errorMessage = error instanceof Error ? error.message : String(error);
-      await activeLedger.record({
-        issueKey: input.selectedIssue.key,
-        baseCommitSha,
-        status: 'failed',
-        repositoryPath,
-        worktreePath,
-        branchName,
-        changedFiles: [],
-        reason: `Repair threw before completion: ${errorMessage}`,
-      }).catch(() => undefined);
+      try {
+        await activeLedger.record({
+          issueKey: input.selectedIssue.key,
+          baseCommitSha,
+          status: 'failed',
+          repositoryPath,
+          worktreePath,
+          branchName,
+          changedFiles: [],
+          reason: `Repair threw before completion: ${errorMessage}`,
+        });
+      } catch (ledgerError) {
+        throw new AggregateError(
+          [error, ledgerError],
+          'Repair failed and RepairLedger could not record the failure.',
+        );
+      }
     }
     throw error;
   }
@@ -158,6 +182,12 @@ export async function fixSelectedIssue(
     });
   }
 
+  logger.info('Fixer completed.', {
+    issueKey: input.selectedIssue.key,
+    status: success ? 'changed' : 'failed',
+    changedFiles: changedFiles.length,
+    worktreePath,
+  });
   return {
     success,
     status: success ? 'changed' : 'failed',

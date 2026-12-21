@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { logger } from '../logging/run-logger.js';
 
 export interface TirionResult {
@@ -12,6 +12,24 @@ export interface TirionResult {
 const MAX_CAPTURED_OUTPUT_CHARS = 1_000_000;
 
 export class TirionRunner {
+  assertReady(): void {
+    let doctorJson: string;
+    try {
+      doctorJson = execFileSync(
+        'tirion',
+        ['doctor', '--json', '--only', 'provider', '--no-repo-profile', '--no-update-check'],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000, windowsHide: true },
+      );
+    } catch (error) {
+      throw new Error('Tirion provider readiness check failed; confirm Tirion is installed and authenticated.', {
+        cause: error,
+      });
+    }
+
+    assertTirionProviderReady(doctorJson);
+    logger.info('Tirion provider readiness check passed.');
+  }
+
   async run(prompt: string, workDir: string, timeoutSeconds: number = 900): Promise<TirionResult> {
     if (!prompt.trim()) {
       throw new Error('Tirion prompt must not be empty.');
@@ -61,10 +79,34 @@ export class TirionRunner {
       child.once('close', (exitCode) => {
         clearTimeout(timeout);
         const resultJson = parseResult(stdout, exitCode);
+        logger.info(`Tirion finished with exit code ${String(exitCode)} (timedOut=${timedOut}).`);
         resolve({ exitCode, stdout, stderr, timedOut, ...(resultJson ? { resultJson } : {}) });
       });
     });
   }
+}
+
+export function assertTirionProviderReady(doctorJson: string): void {
+  let document: unknown;
+  try {
+    document = JSON.parse(doctorJson);
+  } catch (error) {
+    throw new Error('Tirion provider readiness check returned invalid JSON.', { cause: error });
+  }
+
+  if (!isRecord(document) || !isRecord(document.data) || !Array.isArray(document.data.checks) ||
+      document.data.checks.length === 0) {
+    throw new Error('Tirion provider readiness check returned an invalid response.');
+  }
+
+  const statuses = document.data.checks.map((check) => isRecord(check) ? check.status : undefined);
+  if (statuses.some((status) => status !== 'ok')) {
+    throw new Error('Tirion provider configuration is not ready; run `tirion doctor` before starting NightOwl.');
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function appendBounded(current: string, next: string): string {

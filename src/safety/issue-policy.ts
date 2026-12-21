@@ -3,9 +3,9 @@ import { SonarIssue, TriageResult } from '../integrations/sonar.types.js';
 export class IssuePolicy {
   static triage(issue: SonarIssue): TriageResult {
     const file = issue.file.replace(/\\/g, '/');
-    const excludedPath = /(^|\/)(node_modules|dist|build|coverage|generated|vendor|migrations?)(\/|$)/i;
-    const excludedFile = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|.*\.min\.[^/]+)$/i;
-    const sensitivePath = /(^|\/)(auth|security|crypto|cryptography)(\/|$)/i;
+    const excludedPath = /(?:^|\/)(?:node_modules|dist|build|coverage|generated|vendor|migrations?)(?:\/|$)/i;
+    const excludedFile = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|.*\.min\.[^/]+)$/i;
+    const sensitivePath = /(?:^|\/)(?:auth|security|crypto|cryptography)(?:\/|$)/i;
     let reason = 'Issue is outside the low-risk maintainability scope';
 
     if (issue.type !== 'CODE_SMELL') {

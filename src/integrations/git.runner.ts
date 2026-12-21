@@ -12,6 +12,27 @@ export class GitRunner {
     }).trim();
   }
 
+  getRepositoryRoot(): string {
+    return execFileSync('git', ['rev-parse', '--show-toplevel'], {
+      cwd: this.baseDir,
+      encoding: 'utf8',
+    }).trim();
+  }
+
+  getCurrentBranch(): string {
+    return execFileSync('git', ['symbolic-ref', '--quiet', '--short', 'HEAD'], {
+      cwd: this.baseDir,
+      encoding: 'utf8',
+    }).trim();
+  }
+
+  hasWorkingTreeChanges(): boolean {
+    return execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], {
+      cwd: this.baseDir,
+      encoding: 'utf8',
+    }).trim().length > 0;
+  }
+
   createWorktree(branchName: string, pathName: string, baseRef: string = 'HEAD'): string {
     const fullPath = path.resolve(this.baseDir, pathName);
     execFileSync('git', ['check-ref-format', '--branch', branchName], { cwd: this.baseDir });

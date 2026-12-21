@@ -23,6 +23,7 @@ test('worktree creation does not switch the base checkout and finds changed file
     const baseBranchBefore = execFileSync('git', ['-C', repositoryPath, 'branch', '--show-current'], {
       encoding: 'utf8',
     }).trim();
+    const baseShaBefore = runner.getCommitSha('main');
     const fullPath = runner.createWorktree(branchName, worktreePath, 'main');
 
     expect(existsSync(fullPath)).toBe(true);
@@ -33,6 +34,8 @@ test('worktree creation does not switch the base checkout and finds changed file
     const changedFile = path.join(fullPath, 'test.txt');
     writeFileSync(changedFile, 'hello');
     expect(runner.getChangedFiles(fullPath)).toContain('test.txt');
+    expect(runner.hasWorkingTreeChanges()).toBe(false);
+    expect(runner.getCommitSha('main')).toBe(baseShaBefore);
 
     unlinkSync(changedFile);
     runner.cleanupWorktree(worktreePath, branchName);
