@@ -1,5 +1,4 @@
-import { SonarClient } from '../src/integrations/sonar.client';
-import { IssuePolicy } from '../src/safety/issue-policy';
+import { IssuePolicy } from '../../src/safety/issue-policy';
 
 // Mocking fetch globally for testing
 (global as any).fetch = jest.fn(() =>
@@ -22,6 +21,10 @@ import { IssuePolicy } from '../src/safety/issue-policy';
 );
 
 test('triage identifies safe issues', async () => {
+  process.env.SONAR_TOKEN = 'test-token';
+  process.env.SONAR_PROJECT_KEY = 'test-project';
+  process.env.SONAR_ORGANIZATION = 'test-organization';
+  const { SonarClient } = await import('../../src/integrations/sonar.client.js');
   const client = new SonarClient();
   const issues = await client.getUnresolvedIssues();
   const result = IssuePolicy.triage(issues[0]);

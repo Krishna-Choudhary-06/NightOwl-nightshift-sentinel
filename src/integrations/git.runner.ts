@@ -1,4 +1,4 @@
-import { execSync } from 'child_process';
+import { execFileSync, execSync } from 'child_process';
 import { logger } from '../logging/run-logger.js';
 import path from 'path';
 import fs from 'fs';
@@ -14,9 +14,7 @@ export class GitRunner {
     const fullPath = path.resolve(this.baseDir, pathName);
     logger.info(`Creating worktree at ${fullPath} for branch ${branchName}`);
     
-    // Create new branch from current HEAD
-    execSync(`git checkout -b ${branchName}`, { cwd: this.baseDir });
-    execSync(`git worktree add ${fullPath} ${branchName}`, { cwd: this.baseDir });
+    execFileSync('git', ['worktree', 'add', '-b', branchName, fullPath], { cwd: this.baseDir });
     
     return fullPath;
   }
@@ -30,7 +28,7 @@ export class GitRunner {
     const fullPath = path.resolve(this.baseDir, pathName);
     logger.info(`Cleaning up worktree at ${fullPath}`);
     
-    execSync(`git worktree remove ${fullPath}`, { cwd: this.baseDir });
-    execSync(`git branch -d ${branchName}`, { cwd: this.baseDir });
+    execFileSync('git', ['worktree', 'remove', '--force', fullPath], { cwd: this.baseDir });
+    execFileSync('git', ['branch', '-d', branchName], { cwd: this.baseDir });
   }
 }

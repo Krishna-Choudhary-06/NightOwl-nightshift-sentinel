@@ -1,31 +1,35 @@
+import { execFileSync } from 'node:child_process';
 import { GitRunner } from '../../src/integrations/git.runner.js';
-import fs from 'fs';
-import path from 'path';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 test('worktree creation and file detection', () => {
-  const runner = new GitRunner();
+  const repositoryPath = mkdtempSync(path.join(os.tmpdir(), 'nightowl-worktree-test-'));
   const branchName = 'test-repair-branch';
   const worktreeDir = 'tmp-worktree';
-  
+
   try {
+    execFileSync('git', ['init', '-b', 'main', repositoryPath], { stdio: 'ignore' });
+    execFileSync('git', ['-C', repositoryPath, 'config', 'user.name', 'NightOwl Tests']);
+    execFileSync('git', ['-C', repositoryPath, 'config', 'user.email', 'nightowl-tests@example.invalid']);
+    writeFileSync(path.join(repositoryPath, 'README.md'), 'test fixture\n');
+    execFileSync('git', ['-C', repositoryPath, 'add', '.']);
+    execFileSync('git', ['-C', repositoryPath, 'commit', '-m', 'test fixture'], { stdio: 'ignore' });
+
+    const runner = new GitRunner(repositoryPath);
     const fullPath = runner.createWorktree(branchName, worktreeDir);
-    expect(fs.existsSync(fullPath)).toBe(true);
-    
+    expect(existsSync(fullPath)).toBe(true);
+
     // Create a dummy file
-    fs.writeFileSync(path.join(fullPath, 'test.txt'), 'hello');
-    
+    writeFileSync(path.join(fullPath, 'test.txt'), 'hello');
+
     const changed = runner.getChangedFiles(fullPath);
     expect(changed).toContain('test.txt');
-    
+
     runner.cleanupWorktree(worktreeDir, branchName);
-    expect(fs.existsSync(fullPath)).toBe(false);
+    expect(existsSync(fullPath)).toBe(false);
   } finally {
-    // Ensure cleanup happens even if test fails
-    try {
-        if (fs.existsSync(worktreeDir)) {
-            // Need to force remove if cleanup failed
-            fs.rmSync(worktreeDir, { recursive: true, force: true });
-        }
-    } catch(e) {}
+    rmSync(repositoryPath, { recursive: true, force: true });
   }
 });
