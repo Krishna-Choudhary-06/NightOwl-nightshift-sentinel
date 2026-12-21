@@ -1,4 +1,6 @@
-export interface SonarIssue {
+import type { JsonObject } from '@future-agi/omega-core';
+
+export interface SonarIssue extends JsonObject {
   key: string;
   rule: string;
   severity: string;
@@ -9,7 +11,7 @@ export interface SonarIssue {
   effort: string;
 }
 
-export interface TriageResult {
+export interface TriageResult extends JsonObject {
   issue: SonarIssue;
   isSafe: boolean;
   reason: string;

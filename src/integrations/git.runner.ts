@@ -1,36 +1,46 @@
-import { execSync } from 'child_process';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
 import { logger } from '../logging/run-logger.js';
-import path from 'path';
-import fs from 'fs';
 
 export class GitRunner {
-  private baseDir: string;
+  constructor(private readonly baseDir: string = process.cwd()) {}
 
-  constructor(baseDir: string = process.cwd()) {
-    this.baseDir = baseDir;
+  getCommitSha(ref: string = 'HEAD'): string {
+    return execFileSync('git', ['rev-parse', '--verify', `${ref}^{commit}`], {
+      cwd: this.baseDir,
+      encoding: 'utf8',
+    }).trim();
   }
 
-  createWorktree(branchName: string, pathName: string): string {
+  createWorktree(branchName: string, pathName: string, baseRef: string = 'HEAD'): string {
     const fullPath = path.resolve(this.baseDir, pathName);
-    logger.info(`Creating worktree at ${fullPath} for branch ${branchName}`);
-    
-    // Create new branch from current HEAD
-    execSync(`git checkout -b ${branchName}`, { cwd: this.baseDir });
-    execSync(`git worktree add ${fullPath} ${branchName}`, { cwd: this.baseDir });
-    
+    execFileSync('git', ['check-ref-format', '--branch', branchName], { cwd: this.baseDir });
+    execFileSync('git', ['rev-parse', '--verify', `${baseRef}^{commit}`], { cwd: this.baseDir });
+
+    logger.info(`Creating isolated worktree for branch ${branchName}`);
+    execFileSync('git', ['worktree', 'add', '--quiet', '-b', branchName, fullPath, baseRef], {
+      cwd: this.baseDir,
+      stdio: 'pipe',
+    });
+
     return fullPath;
   }
 
   getChangedFiles(worktreePath: string): string[] {
-    const output = execSync('git status --porcelain', { cwd: worktreePath }).toString();
-    return output.split('\n').filter(line => line.trim() !== '').map(line => line.substring(3));
+    const output = execFileSync('git', ['status', '--porcelain'], {
+      cwd: worktreePath,
+      encoding: 'utf8',
+    });
+    return output
+      .split(/\r?\n/)
+      .filter((line) => line.length > 0)
+      .map((line) => line.slice(3));
   }
 
   cleanupWorktree(pathName: string, branchName: string): void {
     const fullPath = path.resolve(this.baseDir, pathName);
-    logger.info(`Cleaning up worktree at ${fullPath}`);
-    
-    execSync(`git worktree remove ${fullPath}`, { cwd: this.baseDir });
-    execSync(`git branch -d ${branchName}`, { cwd: this.baseDir });
+    logger.info(`Removing clean worktree for branch ${branchName}`);
+    execFileSync('git', ['worktree', 'remove', fullPath], { cwd: this.baseDir });
+    execFileSync('git', ['branch', '-d', branchName], { cwd: this.baseDir });
   }
 }
