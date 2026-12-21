@@ -23,6 +23,7 @@ export interface RunNightlyWorkflowOptions {
   threadId?: string;
   baseCommitSha?: string;
   ledgerPath?: string;
+  approvedIssueKey?: string;
   maxCheckpoints?: number;
   onEvent?: NightlyWorkflowEventHandler;
 }
@@ -39,8 +40,16 @@ export function createNightlyWorkflow(
     description: 'Scout safe SonarQube issues, ask Tirion for an isolated repair, then run local verification.',
     steps: [
       toolStep('scout', scoutTool, { label: 'Scout', description: 'Fetch and triage unresolved SonarQube findings.' }),
-      toolStep('fixer', fixerTool, { label: 'Fixer', description: 'Make one bounded repair on an isolated branch.' }),
-      toolStep('verifier', verifierTool, { label: 'Verifier', description: 'Run build and tests without merging the repair.' }),
+      toolStep('fixer', fixerTool, {
+        inputFrom: 'nodes.scout.content',
+        label: 'Fixer',
+        description: 'Make one bounded repair on an isolated branch.',
+      }),
+      toolStep('verifier', verifierTool, {
+        inputFrom: 'nodes.fixer.content',
+        label: 'Verifier',
+        description: 'Run build and tests without merging the repair.',
+      }),
     ],
   });
 }
@@ -59,9 +68,18 @@ export async function runNightlyWorkflow(
   await initializeStoreFile(storePath);
 
   const repositoryId = createHash('sha256').update(resolvedRepositoryPath.toLowerCase()).digest('hex');
-  const threadId = options.threadId ?? `nightowl-${repositoryId}`;
+  const approvedIssueKey = options.approvedIssueKey?.trim();
+  const issueId = approvedIssueKey
+    ? createHash('sha256').update(approvedIssueKey).digest('hex').slice(0, 16)
+    : undefined;
+  const threadId = options.threadId ?? (issueId
+    ? `nightowl-smoke-${repositoryId}-${issueId}`
+    : `nightowl-${repositoryId}`);
   const ledgerPath = path.resolve(options.ledgerPath ?? path.join(stateDirectory, 'repair-ledger.json'));
   const baseCommitSha = options.baseCommitSha ?? new GitRunner(resolvedRepositoryPath).getCommitSha(config.defaultBranch);
+  if (options.approvedIssueKey !== undefined && !approvedIssueKey) {
+    throw new Error('approvedIssueKey must not be empty.');
+  }
 
   const store = new FileWorkflowRunStore(storePath);
   const journal = createWorkflowToolJournal(threadId, stateDirectory);
@@ -73,9 +91,20 @@ export async function runNightlyWorkflow(
   const app = createOmega({ journal });
   const workflow = options.workflow ?? NightlyWorkflow;
 
-  return await app.runWorkflow(
+  const workflowInput = {
+    repositoryPath: resolvedRepositoryPath,
+    baseCommitSha,
+    ledgerPath,
+    ...(approvedIssueKey ? { approvedIssueKey } : {}),
+  };
+  logger.info('Omega workflow starting.', {
+    threadId,
+    baseCommitSha,
+    approvedIssueKey: approvedIssueKey ?? null,
+  });
+  const result = await app.runWorkflow(
     workflow,
-    { repositoryPath: resolvedRepositoryPath, baseCommitSha, ledgerPath },
+    workflowInput,
     {
       threadId,
       checkpointer,
@@ -88,6 +117,8 @@ export async function runNightlyWorkflow(
       },
     },
   );
+  logger.info('Omega workflow returned.', { workflowRunId: result.id, status: result.status });
+  return result;
 }
 
 async function initializeStoreFile(filePath: string, initialValue: string = '[]'): Promise<void> {

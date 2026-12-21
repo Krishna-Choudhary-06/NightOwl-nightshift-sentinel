@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { JsonObject } from '@future-agi/omega-core';
 import { tool } from '@future-agi/omega-core/framework';
+import { logger } from '../logging/run-logger.js';
 import { RepairLedger } from '../state/repair-ledger.js';
 import type { FixerOutput } from './fixer.agent.js';
 
@@ -63,7 +64,9 @@ function getFixerOutput(input: JsonObject): FixerOutput {
 }
 
 export async function verifyRepair(input: FixerOutput, ledger?: RepairLedger): Promise<VerifierOutput> {
+  logger.info('Verifier started.', { issueKey: input.issue?.key ?? null, worktreePath: input.worktreePath });
   if (!input.success || !input.worktreePath) {
+    logger.info('Verifier skipped: Fixer did not produce a repair to verify.');
     return {
       localChecksPassed: false,
       buildExitCode: null,
@@ -87,6 +90,12 @@ export async function verifyRepair(input: FixerOutput, ledger?: RepairLedger): P
       reason: 'No package.json was found in the repair worktree; local checks were not run.',
     };
     await recordVerificationOutcome(activeLedger, input, output);
+    logger.info('Verifier completed.', {
+      issueKey: input.issue?.key ?? null,
+      localChecksPassed: output.localChecksPassed,
+      buildExitCode: output.buildExitCode,
+      testExitCode: output.testExitCode,
+    });
     return output;
   }
 

@@ -28,14 +28,35 @@ export const config = {
   pollIntervalMinutes: positiveIntegerEnv('POLL_INTERVAL_MINUTES', 15),
 };
 
-export const validateConfig = () => {
+export function validateConfig(values: Pick<
+  typeof config,
+  'sonarToken' | 'sonarOrganization' | 'sonarProjectKey' | 'sonarHostUrl' | 'targetRepoPath' | 'defaultBranch'
+> = config): void {
   const required = [
-    ['SONAR_TOKEN', config.sonarToken],
-    ['SONAR_ORGANIZATION', config.sonarOrganization],
-    ['SONAR_PROJECT_KEY', config.sonarProjectKey],
+    ['SONAR_TOKEN', values.sonarToken],
+    ['SONAR_ORGANIZATION', values.sonarOrganization],
+    ['SONAR_PROJECT_KEY', values.sonarProjectKey],
   ] as const;
-  const missing = required.filter(([, value]) => !value).map(([name]) => name);
+  const missing = required.filter(([, value]) => !value?.trim()).map(([name]) => name);
   if (missing.length > 0) {
     throw new Error(`Missing required environment variables: ${missing.join(', ')}`);
   }
-};
+
+  if (!values.targetRepoPath.trim()) {
+    throw new Error('TARGET_REPO_PATH must not be empty.');
+  }
+  if (!values.defaultBranch.trim()) {
+    throw new Error('DEFAULT_BRANCH must not be empty.');
+  }
+
+  let hostUrl: URL;
+  try {
+    hostUrl = new URL(values.sonarHostUrl);
+  } catch {
+    throw new Error('SONAR_HOST_URL must be a valid HTTP or HTTPS URL.');
+  }
+  if (!['http:', 'https:'].includes(hostUrl.protocol) || hostUrl.username || hostUrl.password ||
+      hostUrl.search || hostUrl.hash) {
+    throw new Error('SONAR_HOST_URL must be an HTTP or HTTPS base URL without credentials, query, or fragment.');
+  }
+}

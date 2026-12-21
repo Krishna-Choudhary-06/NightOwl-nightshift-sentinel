@@ -10,6 +10,16 @@ import { createNightlyWorkflow } from '../../src/workflows/nightly.workflow.js';
 test('Omega runs NightOwl stages in order, journals tool calls, and persists workflow checkpoints', async () => {
   const tempDirectory = mkdtempSync(path.join(os.tmpdir(), 'nightowl-workflow-test-'));
   const calls: string[] = [];
+  const selectedIssue = {
+    key: 'issue-workflow-test',
+    rule: 'typescript:S123',
+    severity: 'MINOR',
+    type: 'CODE_SMELL',
+    file: 'src/example.ts',
+    line: 5,
+    message: 'Minor smell',
+    effort: '5min',
+  };
 
   const scout: ToolDefinition = {
     name: 'test_scout',
@@ -18,12 +28,13 @@ test('Omega runs NightOwl stages in order, journals tool calls, and persists wor
     annotations: { readOnly: true },
     execute: async (input: JsonObject) => {
       calls.push('scout');
+      expect(input.approvedIssueKey).toBe(selectedIssue.key);
       return {
         repositoryPath: String(input.repositoryPath),
-        selectedIssue: null,
-        reason: 'No eligible findings.',
-        findingsDiscovered: 0,
-        baseCommitSha: null,
+        selectedIssue,
+        reason: 'Low-risk maintainability issue.',
+        findingsDiscovered: 1,
+        baseCommitSha: 'abc123',
         ledgerPath: null,
         skippedAlreadyProcessed: 0,
       };
@@ -34,20 +45,22 @@ test('Omega runs NightOwl stages in order, journals tool calls, and persists wor
     description: 'Test fixer tool.',
     inputSchema: { type: 'object', additionalProperties: true },
     mutating: true,
-    execute: async () => {
+    execute: async (input: JsonObject) => {
       calls.push('fixer');
+      expect(input.repositoryPath).toBe('test-repository');
+      expect(input.selectedIssue).toMatchObject({ key: selectedIssue.key });
       return {
-        success: false,
-        status: 'skipped',
-        issue: null,
-        repositoryPath: 'test-repository',
-        worktreePath: null,
-        branchName: null,
-        changedFiles: [],
-        reason: 'No selected issue.',
-        baseCommitSha: null,
+        success: true,
+        status: 'changed',
+        issue: selectedIssue,
+        repositoryPath: String(input.repositoryPath),
+        worktreePath: 'test-worktree',
+        branchName: 'test-branch',
+        changedFiles: ['src/example.ts'],
+        reason: 'Produced change.',
+        baseCommitSha: 'abc123',
         ledgerPath: null,
-        idempotencyKey: null,
+        idempotencyKey: 'issue-workflow-test@abc123',
         reusedExistingResult: false,
       };
     },
@@ -57,9 +70,11 @@ test('Omega runs NightOwl stages in order, journals tool calls, and persists wor
     description: 'Test verifier tool.',
     inputSchema: { type: 'object', additionalProperties: true },
     mutating: true,
-    execute: async () => {
+    execute: async (input: JsonObject) => {
       calls.push('verifier');
-      return { localChecksPassed: false, buildExitCode: null, testExitCode: null, sonarCheck: 'not-run', humanReviewRequired: true, reason: 'Skipped.' };
+      expect(input.status).toBe('changed');
+      expect(input.branchName).toBe('test-branch');
+      return { localChecksPassed: true, buildExitCode: 0, testExitCode: 0, sonarCheck: 'not-run', humanReviewRequired: true, reason: 'Local checks passed.' };
     },
   };
 
@@ -75,7 +90,7 @@ test('Omega runs NightOwl stages in order, journals tool calls, and persists wor
     const workflow = createNightlyWorkflow(scout, fixer, verifier);
     const result = await app.runWorkflow(
       workflow,
-      { repositoryPath: 'test-repository' },
+      { repositoryPath: 'test-repository', approvedIssueKey: selectedIssue.key },
       { threadId, checkpointer },
     );
 

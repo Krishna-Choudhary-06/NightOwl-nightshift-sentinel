@@ -296,10 +296,144 @@ describe('Crash recovery and replay guarantees', () => {
       const mainAfter = getMainBranchAndSha(repoPath);
       expect(mainAfter.branch).toBe('main');
       expect(mainAfter.sha).toBe(mainSha);
+      expect(mainAfter.status).toBe('');
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }
   });
+
+  test('fails closed without repeating fixer after a child process crashes during Tirion', async () => {
+    const { tempRoot, repoPath, stateDir, mainSha } = createTempRepo();
+    const logPath = path.join(tempRoot, 'events.jsonl');
+    const distWorkflowUrl = pathToFileURL(path.resolve(process.cwd(), 'dist/workflows/nightly.workflow.js')).href;
+    const distFixerUrl = pathToFileURL(path.resolve(process.cwd(), 'dist/agents/fixer.agent.js')).href;
+    const distScoutUrl = pathToFileURL(path.resolve(process.cwd(), 'dist/agents/scout.agent.js')).href;
+    const distVerifierUrl = pathToFileURL(path.resolve(process.cwd(), 'dist/agents/verifier.agent.js')).href;
+    const childScript = `
+      import { appendFileSync } from 'node:fs';
+      import { createNightlyWorkflow, runNightlyWorkflow } from ${JSON.stringify(distWorkflowUrl)};
+      import { fixSelectedIssue } from ${JSON.stringify(distFixerUrl)};
+      import { scoutIssues } from ${JSON.stringify(distScoutUrl)};
+      import { verifyRepair } from ${JSON.stringify(distVerifierUrl)};
+
+      const mode = process.argv[1];
+      const repoPath = process.argv[2];
+      const stateDir = process.argv[3];
+      const logPath = process.argv[4];
+      const record = (entry) => appendFileSync(logPath, JSON.stringify(entry) + '\\n');
+      const issue = {
+        key: 'issue-crash-mid-fixer',
+        rule: 'typescript:S123',
+        severity: 'MINOR',
+        type: 'CODE_SMELL',
+        file: 'src/example.ts',
+        line: 5,
+        message: 'Minor smell',
+        effort: '5min',
+      };
+      const scout = {
+        name: 'mid_crash_scout',
+        description: 'Mocked scout',
+        inputSchema: { type: 'object', additionalProperties: true },
+        annotations: { readOnly: true },
+        execute: async (input) => {
+          record({ mode, step: 'scout' });
+          const output = await scoutIssues(input, { getUnresolvedIssues: async () => [issue] });
+          record({ mode, step: 'scout-result', selectedIssue: output.selectedIssue?.key ?? null, reason: output.reason });
+          return output;
+        },
+      };
+      const fixer = {
+        name: 'mid_crash_fixer',
+        description: 'Mocked fixer',
+        inputSchema: { type: 'object', additionalProperties: true },
+        mutating: true,
+        execute: async (input) => {
+          record({
+            mode,
+            step: 'fixer',
+            selectedIssue: input.selectedIssue?.key ?? null,
+            inputKeys: Object.keys(input),
+          });
+          return await fixSelectedIssue(input, undefined, {
+            run: async () => {
+              record({ mode, step: 'tirion-started' });
+              if (mode === 'crash-during-fixer') {
+                setImmediate(() => process.exit(137));
+              }
+              return await new Promise(() => {});
+            },
+          });
+        },
+      };
+      const verifier = {
+        name: 'mid_crash_verifier',
+        description: 'Mocked verifier',
+        inputSchema: { type: 'object', additionalProperties: true },
+        mutating: true,
+        execute: async (input) => await verifyRepair(input),
+      };
+      const workflow = createNightlyWorkflow(scout, fixer, verifier);
+      try {
+        const result = await runNightlyWorkflow(repoPath, {
+          stateDirectory: stateDir,
+          workflow,
+          threadId: 'crash-mid-fixer-thread',
+        });
+        record({ mode, step: 'done', status: result.status });
+      } catch (error) {
+        record({ mode, step: 'resume-error', message: error instanceof Error ? error.message : String(error) });
+      }
+    `;
+
+    try {
+      const first = spawnSync(
+        process.execPath,
+        ['--input-type=module', '-e', childScript, 'crash-during-fixer', repoPath, stateDir, logPath],
+        { encoding: 'utf8', timeout: 30_000 },
+      );
+      if (first.status !== 137) {
+        const events = existsSync(logPath) ? readFileSync(logPath, 'utf8') : '';
+        throw new Error(`Expected crash exit 137, received ${String(first.status)}.\n${first.stdout}\n${first.stderr}\n${events}`);
+      }
+
+      const second = spawnSync(
+        process.execPath,
+        ['--input-type=module', '-e', childScript, 'resume', repoPath, stateDir, logPath],
+        { encoding: 'utf8', timeout: 30_000 },
+      );
+      expect(second.status).toBe(0);
+
+      const events = readFileSync(logPath, 'utf8')
+        .trim()
+        .split(/\r?\n/)
+        .map((line) => JSON.parse(line) as { mode: string; step: string; status?: string; message?: string });
+      expect(events.filter((event) => event.step === 'scout')).toEqual([
+        { mode: 'crash-during-fixer', step: 'scout' },
+      ]);
+      expect(events.filter((event) => event.step === 'fixer')).toEqual([
+        expect.objectContaining({
+          mode: 'crash-during-fixer',
+          step: 'fixer',
+          selectedIssue: 'issue-crash-mid-fixer',
+        }),
+      ]);
+      expect(events.filter((event) => event.step === 'tirion-started')).toEqual([
+        { mode: 'crash-during-fixer', step: 'tirion-started' },
+      ]);
+      expect(events.filter((event) => event.mode === 'resume' && event.step === 'fixer')).toEqual([]);
+      expect(events.at(-1)).toMatchObject({ mode: 'resume', step: 'done', status: 'failed' });
+      expect(events.filter((event) =>
+        event.mode === 'resume' && (event.step === 'fixer' || event.step === 'tirion-started'),
+      )).toEqual([]);
+
+      const ledgerEntry = await new RepairLedger(path.join(stateDir, 'repair-ledger.json'))
+        .get('issue-crash-mid-fixer', mainSha);
+      expect(ledgerEntry?.status).toBe('started');
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   test('replays a journaled fixer result without re-executing fixer when checkpoint lags behind journal', async () => {
     const { tempRoot, repoPath, stateDir, mainSha } = createTempRepo();
@@ -358,7 +492,7 @@ describe('Crash recovery and replay guarantees', () => {
         mutating: true,
         execute: async (input: JsonObject, context) => {
           verifierRuns += 1;
-          expect(input.content).toMatchObject({ branchName: 'replay-branch' });
+          expect(input).toMatchObject({ branchName: 'replay-branch' });
           return await VerifierTool.execute(input, context);
         },
       };
