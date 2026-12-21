@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { logger } from '../logging/run-logger.js';
+import { resolveTirionExecutable } from './tirion.resolver.js';
 
 export interface TirionResult {
   exitCode: number | null;
@@ -16,7 +17,7 @@ export class TirionRunner {
     let doctorJson: string;
     try {
       doctorJson = execFileSync(
-        'tirion',
+        resolveTirionExecutable(),
         ['doctor', '--json', '--only', 'provider', '--no-repo-profile', '--no-update-check'],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000, windowsHide: true },
       );
@@ -46,9 +47,10 @@ export class TirionRunner {
     ];
 
     logger.info(`Starting bounded Tirion run in ${workDir}.`);
+    const tirionPath = resolveTirionExecutable();
 
     return await new Promise<TirionResult>((resolve, reject) => {
-      const child = spawn('tirion', args, {
+      const child = spawn(tirionPath, args, {
         cwd: workDir,
         shell: false,
         windowsHide: true,
