@@ -1,16 +1,13 @@
 import { resolveTirionExecutable } from '../../src/integrations/tirion.resolver.js';
-import fs from 'fs';
-import path from 'path';
-
-jest.mock('fs');
-jest.mock('path');
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 describe('resolveTirionExecutable', () => {
   const originalEnv = process.env;
 
   beforeEach(() => {
     process.env = { ...originalEnv };
-    jest.clearAllMocks();
   });
 
   afterAll(() => {
@@ -18,13 +15,17 @@ describe('resolveTirionExecutable', () => {
   });
 
   test('valid absolute path returns path', () => {
-    process.env.TIRION_EXECUTABLE = '/usr/bin/tirion';
-    (path.isAbsolute as jest.Mock).mockReturnValue(true);
-    (fs.existsSync as jest.Mock).mockReturnValue(true);
-    (fs.statSync as jest.Mock).mockReturnValue({ isFile: () => true, mode: 0o100755 });
-    Object.defineProperty(process, 'platform', { value: 'linux' });
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightowl-tirion-'));
+    const executable = path.join(tempDir, 'tirion');
+    fs.writeFileSync(executable, '#!/bin/sh\nexit 0\n');
+    fs.chmodSync(executable, 0o755);
+    process.env.TIRION_EXECUTABLE = executable;
 
-    expect(resolveTirionExecutable()).toBe('/usr/bin/tirion');
+    try {
+      expect(resolveTirionExecutable()).toBe(executable);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 
   test('missing TIRION_EXECUTABLE throws error', () => {
@@ -34,14 +35,11 @@ describe('resolveTirionExecutable', () => {
 
   test('relative path throws error', () => {
     process.env.TIRION_EXECUTABLE = './tirion';
-    (path.isAbsolute as jest.Mock).mockReturnValue(false);
     expect(() => resolveTirionExecutable()).toThrow('TIRION_EXECUTABLE must be an absolute path');
   });
 
   test('non-existent file throws error', () => {
     process.env.TIRION_EXECUTABLE = '/nonexistent';
-    (path.isAbsolute as jest.Mock).mockReturnValue(true);
-    (fs.existsSync as jest.Mock).mockReturnValue(false);
     expect(() => resolveTirionExecutable()).toThrow(/Tirion executable not found/);
   });
 });
