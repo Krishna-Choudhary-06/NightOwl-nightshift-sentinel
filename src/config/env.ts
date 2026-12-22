@@ -1,4 +1,5 @@
 import dotenv from 'dotenv';
+import path from 'path';
 
 dotenv.config();
 
@@ -8,7 +9,7 @@ export const config = {
   sonarToken: process.env.SONAR_TOKEN,
   sonarOrganization: process.env.SONAR_ORGANIZATION,
   sonarProjectKey: process.env.SONAR_PROJECT_KEY,
-  targetRepoPath: process.env.TARGET_REPO_PATH || '.',
+  targetRepoPath: process.env.TARGET_REPO_PATH || path.resolve(process.cwd(), '../nightowl-target-repo'),
   defaultBranch: process.env.DEFAULT_BRANCH || 'main',
   maxRepairsPerRun: parseInt(process.env.MAX_REPAIRS_PER_RUN || '3', 10),
   maxTirionSeconds: parseInt(process.env.MAX_TIRION_SECONDS || '900', 10),
