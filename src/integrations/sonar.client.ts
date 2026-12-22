@@ -1,59 +1,119 @@
 import { config } from '../config/env.js';
-import { logger } from '../logging/run-logger.js';
-import { SonarIssue } from './sonar.types.js';
+import type { SonarIssue } from './sonar.types.js';
+
+interface SonarIssuePayload {
+  key: string;
+  rule: string;
+  severity: string;
+  type: string;
+  component: string;
+  line?: number;
+  message: string;
+  effort?: string;
+  debt?: string;
+}
+
+interface SonarSearchResponse {
+  issues: SonarIssuePayload[];
+  paging?: { total: number };
+  total?: number;
+}
+
+export interface SonarClientOptions {
+  hostUrl?: string;
+  token?: string;
+  organization?: string;
+  projectKey?: string;
+  fetcher?: typeof fetch;
+}
 
 export class SonarClient {
-  private baseUrl: string;
-  private token: string;
-  private projectKey: string;
+  private readonly baseUrl: string;
+  private readonly token: string;
+  private readonly organization: string;
+  private readonly projectKey: string;
+  private readonly fetcher: typeof fetch;
 
-  constructor() {
-    if (!config.sonarToken || !config.sonarProjectKey || !config.sonarOrganization) {
-      throw new Error('SonarQube configuration missing');
+  constructor(options: SonarClientOptions = {}) {
+    const token = options.token ?? config.sonarToken;
+    const organization = options.organization ?? config.sonarOrganization;
+    const projectKey = options.projectKey ?? config.sonarProjectKey;
+
+    if (!token || !organization || !projectKey) {
+      throw new Error('SonarQube configuration missing: SONAR_TOKEN, SONAR_ORGANIZATION, and SONAR_PROJECT_KEY are required.');
     }
-    this.baseUrl = config.sonarHostUrl;
-    this.token = config.sonarToken;
-    this.projectKey = config.sonarProjectKey;
+
+    this.baseUrl = (options.hostUrl ?? config.sonarHostUrl).replace(/\/+$/, '');
+    this.token = token;
+    this.organization = organization;
+    this.projectKey = projectKey;
+    this.fetcher = options.fetcher ?? fetch;
   }
 
   async getUnresolvedIssues(): Promise<SonarIssue[]> {
     const issues: SonarIssue[] = [];
     let page = 1;
-    let total = 1;
+    let total = Number.POSITIVE_INFINITY;
 
     while (issues.length < total) {
       const response = await this.fetchPage(page);
-      total = response.total;
-      issues.push(...response.issues.map(this.normalize));
-      page++;
+      if (!Array.isArray(response.issues)) {
+        throw new Error('Sonar API returned an invalid issues response.');
+      }
+
+      total = response.paging?.total ?? response.total ?? issues.length + response.issues.length;
+      if (!Number.isSafeInteger(total) || total < 0) {
+        throw new Error('Sonar API returned an invalid issue count.');
+      }
+
+      if (response.issues.length === 0) {
+        break;
+      }
+
+      issues.push(...response.issues.map((issue) => this.normalize(issue)));
+      page += 1;
     }
 
     return issues;
   }
 
-  private async fetchPage(page: number) {
-    const url = `${this.baseUrl}/api/issues/search?componentKeys=${this.projectKey}&resolved=false&ps=500&p=${page}`;
-    const response = await fetch(url, {
-      headers: { Authorization: `Basic ${Buffer.from(`${this.token}:`).toString('base64')}` }
+  private async fetchPage(page: number): Promise<SonarSearchResponse> {
+    const url = new URL(`${this.baseUrl}/api/issues/search`);
+    url.search = new URLSearchParams({
+      componentKeys: this.projectKey,
+      organization: this.organization,
+      resolved: 'false',
+      ps: '500',
+      p: String(page),
+    }).toString();
+
+    const response = await this.fetcher(url, {
+      headers: { Authorization: `Bearer ${this.token}` },
     });
 
     if (!response.ok) {
-      throw new Error(`Sonar API error: ${response.statusText}`);
+      throw new Error(`Sonar API request failed with HTTP ${response.status} ${response.statusText}.`);
     }
 
-    return response.json();
+    return await response.json() as SonarSearchResponse;
   }
 
-  private normalize(raw: any): SonarIssue {
+  private normalize(raw: SonarIssuePayload): SonarIssue {
+    if (!raw || typeof raw.key !== 'string' || typeof raw.component !== 'string' ||
+        typeof raw.rule !== 'string' || typeof raw.severity !== 'string' ||
+        typeof raw.type !== 'string' || typeof raw.message !== 'string') {
+      throw new Error('Sonar API returned a malformed issue.');
+    }
+
     return {
       key: raw.key,
       rule: raw.rule,
       severity: raw.severity,
       type: raw.type,
-      file: raw.component.split(':').pop() || '',
-      line: raw.line || 0,
+      file: raw.component.split(':').pop() ?? '',
+      line: Number.isSafeInteger(raw.line) ? raw.line as number : 0,
       message: raw.message,
-      effort: raw.debt || '0min'
+      effort: raw.effort ?? raw.debt ?? '0min',
     };
   }
 }

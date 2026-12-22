@@ -1,128 +1,140 @@
-import { spawn } from 'child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { logger } from '../logging/run-logger.js';
-import path from 'path';
-import fs from 'fs';
+import { resolveTirionExecutable } from './tirion.resolver.js';
 
 export interface TirionResult {
   exitCode: number | null;
   stdout: string;
   stderr: string;
-  resultJson?: any;
+  timedOut: boolean;
+  resultJson?: Record<string, unknown>;
 }
 
-export interface TirionOptions {
-  model?: string;
-  fallbackModel?: string;
-  maxRetries?: number;
-}
+const MAX_CAPTURED_OUTPUT_CHARS = 1_000_000;
 
 export class TirionRunner {
-  private options: TirionOptions;
-
-  constructor(options: TirionOptions = { model: 'gemini', maxRetries: 2 }) {
-    this.options = options;
-  }
-
-  async run(prompt: string, workDir: string, timeoutSeconds: number = 900, idempotencyKey?: string): Promise<TirionResult> {
-    if (idempotencyKey && this.isOperationCompleted(idempotencyKey)) {
-      logger.info(`Operation with key ${idempotencyKey} already completed. Skipping.`);
-      return { exitCode: 0, stdout: 'Skipped: Already completed', stderr: '' };
+  assertReady(): void {
+    let doctorJson: string;
+    try {
+      doctorJson = execFileSync(
+        resolveTirionExecutable(),
+        ['doctor', '--json', '--only', 'provider', '--no-repo-profile', '--no-update-check'],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000, windowsHide: true },
+      );
+    } catch (error) {
+      throw new Error('Tirion provider readiness check failed; confirm Tirion is installed and authenticated.', {
+        cause: error,
+      });
     }
-    const result = await this.runWithRetry(prompt, workDir, timeoutSeconds, 0);
-    if (result.exitCode === 0 && idempotencyKey) {
-      this.markOperationCompleted(idempotencyKey);
+
+    assertTirionProviderReady(doctorJson);
+    logger.info('Tirion provider readiness check passed.');
+  }
+
+  async run(prompt: string, workDir: string, timeoutSeconds: number = 900): Promise<TirionResult> {
+    if (!prompt.trim()) {
+      throw new Error('Tirion prompt must not be empty.');
     }
-    return result;
-  }
+    if (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds < 1) {
+      throw new RangeError('Tirion timeout must be a positive whole number of seconds.');
+    }
 
-  private isOperationCompleted(key: string): boolean {
-    // Placeholder for persistent check (e.g., in a JSON journal or database)
-    return false;
-  }
-
-  private markOperationCompleted(key: string): void {
-    // Placeholder for marking completion
-  }
-
-  private async runWithRetry(prompt: string, workDir: string, timeoutSeconds: number, attempt: number): Promise<TirionResult> {
-    const resultFile = path.join(workDir, 'tirion-result.json');
-    const modelToUse = attempt > 0 && this.options.fallbackModel ? this.options.fallbackModel : (this.options.model || 'gemini');
-    
     const args = [
       '--prompt', prompt,
-      '--model', modelToUse,
-      '--timeout', timeoutSeconds.toString(),
-      '--result-file', resultFile,
-      '--ephemeral'
+      '--format', 'result-json',
+      '--timeout', String(timeoutSeconds),
+      '--prompt-permission-mode', 'fail-on-ask',
     ];
 
-    logger.info(`Invoking Tirion (Attempt ${attempt + 1}) in ${workDir} using model: ${modelToUse}`);
+    logger.info(`Starting bounded Tirion run in ${workDir}.`);
+    const tirionPath = resolveTirionExecutable();
 
-    try {
-      const result = await this.spawnTirion(args, workDir);
-      
-      // Check for transient or capacity errors (assuming Tirion signals these in exitCode or resultJson)
-      if (this.isRetryable(result) && attempt < (this.options.maxRetries || 2)) {
-        logger.warn(`Tirion transient/capacity error detected, retrying...`);
-        return this.runWithRetry(prompt, workDir, timeoutSeconds, attempt + 1);
-      }
-
-      return result;
-    } catch (err) {
-      if (attempt < (this.options.maxRetries || 2)) {
-        return this.runWithRetry(prompt, workDir, timeoutSeconds, attempt + 1);
-      }
-      throw err;
-    }
-  }
-
-  private spawnTirion(args: string[], workDir: string): Promise<TirionResult> {
-    return new Promise((resolve, reject) => {
-      const child = spawn('tirion', args, {
+    return await new Promise<TirionResult>((resolve, reject) => {
+      const child = spawn(tirionPath, args, {
         cwd: workDir,
-        shell: false, 
+        shell: false,
+        windowsHide: true,
       });
 
       let stdout = '';
       let stderr = '';
+      let timedOut = false;
+      const timeout = setTimeout(() => {
+        timedOut = true;
+        child.kill();
+      }, timeoutSeconds * 1000 + 5000);
 
-      child.stdout.on('data', (data) => { stdout += data; });
-      child.stderr.on('data', (data) => { stderr += data; });
-
-      child.on('close', (code) => {
-        let resultJson: any;
-        try {
-          if (fs.existsSync(path.join(workDir, 'tirion-result.json'))) {
-            resultJson = JSON.parse(fs.readFileSync(path.join(workDir, 'tirion-result.json'), 'utf8'));
-          }
-        } catch (e) {
-          logger.error('Failed to parse Tirion result JSON', e);
-        }
-
-        resolve({ exitCode: code, stdout, stderr, resultJson });
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
+      child.stdout.on('data', (data: string) => {
+        stdout = appendBounded(stdout, data);
+      });
+      child.stderr.on('data', (data: string) => {
+        stderr = appendBounded(stderr, data);
       });
 
-      child.on('error', (err) => {
-        logger.error('Failed to start Tirion process', err);
-        reject(err);
+      child.once('error', (error) => {
+        clearTimeout(timeout);
+        reject(error);
+      });
+
+      child.once('close', (exitCode) => {
+        clearTimeout(timeout);
+        const resultJson = parseResult(stdout, exitCode);
+        logger.info(`Tirion finished with exit code ${String(exitCode)} (timedOut=${timedOut}).`);
+        resolve({ exitCode, stdout, stderr, timedOut, ...(resultJson ? { resultJson } : {}) });
       });
     });
   }
+}
 
-  private isRetryable(result: TirionResult): boolean {
-    // Implement based on Tirion's error reporting (e.g., specific stderr strings or JSON fields)
-    if (result.exitCode !== 0) {
-      // Check for rate-limit/capacity keywords
-      if (result.stderr.includes('RATE_LIMIT') || result.stderr.includes('CAPACITY')) {
-        return true;
-      }
-      // Check for context overflow (compacting logic placeholder)
-      if (result.stderr.includes('CONTEXT_OVERFLOW')) {
-        logger.warn('Context overflow detected. Attempting compaction.');
-        // Placeholder for compaction logic: trigger a re-run with summarized context
-        return true; 
-      }
+export function assertTirionProviderReady(doctorJson: string): void {
+  let document: unknown;
+  try {
+    document = JSON.parse(doctorJson);
+  } catch (error) {
+    throw new Error('Tirion provider readiness check returned invalid JSON.', { cause: error });
+  }
+
+  if (!isRecord(document) || !isRecord(document.data) || !Array.isArray(document.data.checks) ||
+      document.data.checks.length === 0) {
+    throw new Error('Tirion provider readiness check returned an invalid response.');
+  }
+
+  const statuses = document.data.checks.map((check) => isRecord(check) ? check.status : undefined);
+  if (statuses.some((status) => status !== 'ok')) {
+    throw new Error('Tirion provider configuration is not ready; run `tirion doctor` before starting NightOwl.');
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function appendBounded(current: string, next: string): string {
+  const remaining = MAX_CAPTURED_OUTPUT_CHARS - current.length;
+  return remaining > 0 ? current + next.slice(0, remaining) : current;
+}
+
+function parseResult(stdout: string, exitCode: number | null): Record<string, unknown> | undefined {
+  const trimmed = stdout.trim();
+  if (!trimmed) {
+    if (exitCode === 0) {
+      throw new Error('Tirion exited successfully without producing result JSON.');
     }
-    return false;
+    return undefined;
+  }
+
+  try {
+    const value: unknown = JSON.parse(trimmed);
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      throw new Error('Tirion result must be a JSON object.');
+    }
+    return value as Record<string, unknown>;
+  } catch (error) {
+    if (exitCode === 0) {
+      throw new Error('Tirion exited successfully but returned invalid result JSON.', { cause: error });
+    }
+    return undefined;
   }
 }

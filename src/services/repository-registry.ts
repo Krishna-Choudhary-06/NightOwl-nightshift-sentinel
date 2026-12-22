@@ -44,7 +44,10 @@ export class RepositoryRegistry {
     const resolvedPath = path.resolve(localPath);
     
     // Validate path is within allowed roots
-    const isAllowed = this.allowedRoots.some(root => resolvedPath.startsWith(root + path.sep) || resolvedPath === root);
+    const isAllowed = this.allowedRoots.some(root => {
+      const relative = path.relative(root, resolvedPath);
+      return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+    });
     if (!isAllowed) {
       throw new Error(`Security violation: Repository path ${resolvedPath} is outside configured allowed roots.`);
     }
