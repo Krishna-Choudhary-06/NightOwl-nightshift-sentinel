@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { logger } from '../logging/run-logger.js';
-import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
+import { logger } from '../logging/run-logger.js';
+import { resolveGitExecutable } from './exec-resolver.js';
 
 export interface WorktreeOptions {
   baseCommitSha?: string;
@@ -29,7 +30,7 @@ export class WorktreeManager {
     }
 
     try {
-      execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: resolvedRepo, stdio: 'ignore' });
+      execFileSync(resolveGitExecutable(), ['rev-parse', '--is-inside-work-tree'], { cwd: resolvedRepo, stdio: 'ignore' });
     } catch (e) {
       throw new Error(`Path is not a valid git repository: ${resolvedRepo}`);
     }
@@ -43,14 +44,14 @@ export class WorktreeManager {
     }
 
     logger.info(`Creating managed worktree at ${worktreePath} for branch ${branchName} from repo ${resolvedRepo}`);
-    execFileSync('git', args, { cwd: resolvedRepo });
+    execFileSync(resolveGitExecutable(), args, { cwd: resolvedRepo });
 
     return worktreePath;
   }
 
   isWorktreeDirty(worktreePath: string): boolean {
     try {
-      const output = execFileSync('git', ['status', '--porcelain'], {
+      const output = execFileSync(resolveGitExecutable(), ['status', '--porcelain'], {
         cwd: worktreePath,
         encoding: 'utf8',
       }).trim();
@@ -80,9 +81,10 @@ export class WorktreeManager {
     }
     args.push(resolvedWorktree);
 
-    execFileSync('git', args, { cwd: resolvedRepo });
+    const gitBin = resolveGitExecutable();
+    execFileSync(gitBin, args, { cwd: resolvedRepo });
     try {
-      execFileSync('git', ['branch', '-d', branchName], { cwd: resolvedRepo });
+      execFileSync(gitBin, ['branch', '-d', branchName], { cwd: resolvedRepo });
     } catch (e) {
       // ignore
     }

@@ -23,6 +23,14 @@ export interface TirionOptions {
   initialBackoffMs?: number;
   maxBackoffMs?: number;
   perAttemptTimeoutSeconds?: number;
+  journalPath?: string;
+}
+
+interface TirionJournalEntry {
+  key: string;
+  completedAt: string;
+  exitCode: number | null;
+  modelUsed?: string;
 }
 
 const MAX_CAPTURED_OUTPUT_CHARS = 1_000_000;
@@ -84,17 +92,44 @@ export class TirionRunner {
     const result = await this.runWithRetry(prompt, workDir, deadlineMs, timeoutSeconds, 0);
 
     if (result.exitCode === 0 && idempotencyKey) {
-      this.markOperationCompleted(idempotencyKey);
+      this.markOperationCompleted(idempotencyKey, result);
     }
     return result;
   }
 
-  private isOperationCompleted(_key: string): boolean {
-    return false;
+  private getJournalPath(): string {
+    return this.options.journalPath ?? path.resolve(process.cwd(), 'state', 'tirion-journal.json');
   }
 
-  private markOperationCompleted(_key: string): void {
-    // Handled at the RepairLedger layer
+  private readJournal(): Record<string, TirionJournalEntry> {
+    const journalPath = this.getJournalPath();
+    try {
+      if (!fs.existsSync(journalPath)) return {};
+      const parsed = JSON.parse(fs.readFileSync(journalPath, 'utf8'));
+      return isRecord(parsed) ? (parsed as Record<string, TirionJournalEntry>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  isOperationCompleted(key: string): boolean {
+    const journal = this.readJournal();
+    return Object.hasOwn(journal, key);
+  }
+
+  markOperationCompleted(key: string, result?: TirionResult): void {
+    const journalPath = this.getJournalPath();
+    fs.mkdirSync(path.dirname(journalPath), { recursive: true });
+    const journal = this.readJournal();
+    journal[key] = {
+      key,
+      completedAt: new Date().toISOString(),
+      exitCode: result?.exitCode ?? 0,
+      modelUsed: result?.modelUsed,
+    };
+    const tempPath = `${journalPath}.${process.pid}.tmp`;
+    fs.writeFileSync(tempPath, `${JSON.stringify(journal, null, 2)}\n`, 'utf8');
+    fs.renameSync(tempPath, journalPath);
   }
 
   private async runWithRetry(

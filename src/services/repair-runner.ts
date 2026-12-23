@@ -15,7 +15,8 @@ import { WorktreeManager } from './worktree-manager.js';
 export interface AutonomousRepairOptions {
   runId?: string;
   mode?: 'SIMULATION' | 'REAL';
-  onLog?: (message: string, level?: 'INFO' | 'WARN' | 'ERROR') => void;
+  maxRepairs?: number;
+  onLog?: (message: string, level?: 'INFO' | 'WARN' | 'ERROR', meta?: { event?: string; agent?: string; issueKey?: string | null; result?: string | null }) => void;
   onStage?: (stage: string, currentIssue?: string | null) => void;
   shouldStop?: () => boolean;
   shouldPause?: () => boolean;
@@ -137,14 +138,16 @@ export async function runAutonomousRepairForRepository(
     event: string,
     issueKey: string | null,
     details: string,
-    level: 'INFO' | 'WARN' | 'ERROR' = 'INFO'
+    level: 'INFO' | 'WARN' | 'ERROR' = 'INFO',
+    agent: string = 'orchestrator',
+    result: string | null = null
   ) => {
     const issuePart = issueKey ? ` issueKey=${issueKey}` : ' issueKey=none';
     const msg = `[${event}] runId=${runId} repoId=${repo.id}${issuePart} ${details}`;
     if (level === 'ERROR') logger.error(msg);
     else if (level === 'WARN') logger.warn(msg);
     else logger.info(msg);
-    options.onLog?.(msg, level);
+    options.onLog?.(msg, level, { event, agent, issueKey, result });
   };
 
   if (!repo.sonarProjectKey) {
@@ -173,7 +176,14 @@ export async function runAutonomousRepairForRepository(
   let verifiedCount = 0;
   let publishedCount = 0;
 
+  const maxRepairs = options.maxRepairs ?? Number.POSITIVE_INFINITY;
+  let repairsAttemptedInPass = 0;
+
   for (const issue of issues) {
+    if (repairsAttemptedInPass >= maxRepairs) {
+      emitEvent('MAX_REPAIRS_REACHED', null, `limit=${maxRepairs}`, 'INFO', 'orchestrator', 'capped');
+      break;
+    }
     if (options.shouldStop?.()) {
       emitEvent('RUN_STOPPED', issue.key, 'Stopped by user.', 'WARN');
       break;
@@ -239,7 +249,8 @@ export async function runAutonomousRepairForRepository(
     });
 
     try {
-      emitEvent('TIRION_STARTED', issue.key, `worktreePath="${worktreePath}"`);
+      repairsAttemptedInPass++;
+      emitEvent('TIRION_STARTED', issue.key, `worktreePath="${worktreePath}"`, 'INFO', 'fixer', 'started');
       tirionInvokedCount++;
       const tirion = new TirionRunner({
         fallbackModel: 'gemini-3.5-flash-lite',
