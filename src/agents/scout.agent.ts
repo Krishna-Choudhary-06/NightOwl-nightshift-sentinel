@@ -9,6 +9,8 @@ import { RepairLedger } from '../state/repair-ledger.js';
 export interface ScoutInput extends JsonObject {
   repositoryPath: string;
   approvedIssueKey?: string;
+  sonarProjectKey?: string;
+  sonarOrganization?: string;
   [key: string]: any;
 }
 
@@ -121,10 +123,20 @@ export const ScoutTool = tool({
       baseCommitSha: { type: 'string' },
       ledgerPath: { type: 'string' },
       approvedIssueKey: { type: 'string' },
+      sonarProjectKey: { type: 'string' },
+      sonarOrganization: { type: 'string' },
     },
     required: ['repositoryPath'],
     additionalProperties: false,
   },
   annotations: { readOnly: true },
-  execute: async (input: ScoutInput) => await scoutIssues(input),
+  execute: async (input: ScoutInput) => {
+    const client = input.sonarProjectKey
+      ? new SonarClient({
+          projectKey: input.sonarProjectKey,
+          organization: input.sonarOrganization,
+        })
+      : new SonarClient();
+    return await scoutIssues(input, client);
+  },
 });
