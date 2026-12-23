@@ -1,13 +1,32 @@
 import { config } from '../config/env.js';
 import { parseGitHubUrl } from '../services/git-repo-inspector.js';
 import { SonarConnectionStatus } from '../services/repository-registry.js';
-import { SonarIssue } from './sonar.types.js';
+import type { SonarIssue } from './sonar.types.js';
+
+interface SonarIssuePayload {
+  key: string;
+  rule: string;
+  severity: string;
+  type: string;
+  component: string;
+  line?: number;
+  message: string;
+  effort?: string;
+  debt?: string;
+}
+
+interface SonarSearchResponse {
+  issues: SonarIssuePayload[];
+  paging?: { total: number };
+  total?: number;
+}
 
 export interface SonarClientOptions {
   hostUrl?: string;
   token?: string;
   organization?: string;
   projectKey?: string;
+  fetcher?: typeof fetch;
 }
 
 export interface SonarProjectCandidate {
@@ -39,35 +58,37 @@ export class SonarApiError extends Error {
 }
 
 export class SonarClient {
-  private baseUrl: string;
-  private token: string;
-  private organization: string;
-  private projectKey?: string;
+  private readonly baseUrl: string;
+  private readonly token: string;
+  private readonly organization: string;
+  private readonly projectKey?: string;
+  private readonly fetcher: typeof fetch;
 
   constructor(options: SonarClientOptions = {}) {
     const token = options.token ?? config.sonarToken;
     const organization = options.organization ?? config.sonarOrganization;
 
     if (!token || !organization) {
-      throw new Error('SonarQube configuration missing');
+      throw new Error('SonarQube configuration missing: SONAR_TOKEN and SONAR_ORGANIZATION are required.');
     }
 
     this.baseUrl = (options.hostUrl ?? config.sonarHostUrl).replace(/\/+$/, '');
     this.token = token;
     this.organization = organization;
     this.projectKey = options.projectKey ?? config.sonarProjectKey;
+    this.fetcher = options.fetcher ?? fetch;
   }
 
   private get authHeaders(): Record<string, string> {
     return {
-      Authorization: `Basic ${Buffer.from(`${this.token}:`).toString('base64')}`,
+      Authorization: `Bearer ${this.token}`,
     };
   }
 
   private async fetchJson(url: string): Promise<any> {
     let response: Response;
     try {
-      response = await fetch(url, { headers: this.authHeaders });
+      response = await this.fetcher(url, { headers: this.authHeaders });
     } catch (err: any) {
       throw new SonarApiError(`SonarCloud connection unavailable: ${err?.message || 'Network error'}`, 0, 'UNAVAILABLE');
     }
@@ -96,13 +117,13 @@ export class SonarClient {
 
     const issues: SonarIssue[] = [];
     let page = 1;
-    let total = 1;
+    let total = Number.POSITIVE_INFINITY;
 
     while (issues.length < total) {
-      const response = await this.fetchIssuePage(targetProjectKey, page);
-      total = response.total ?? 0;
+      const response = (await this.fetchIssuePage(targetProjectKey, page)) as SonarSearchResponse;
+      total = response.paging?.total ?? response.total ?? 0;
       const pageIssues = Array.isArray(response.issues) ? response.issues : [];
-      issues.push(...pageIssues.map((raw: any) => this.normalize(raw)));
+      issues.push(...pageIssues.map((raw) => this.normalize(raw)));
       if (pageIssues.length === 0) break;
       page++;
     }
@@ -130,7 +151,6 @@ export class SonarClient {
   }
 
   async getProjectGitHubRepo(projectKey: string): Promise<string | null> {
-    // 1. Try ALM binding endpoint (GitHub repository metadata)
     try {
       const bindingUrl = `${this.baseUrl}/api/alm_settings/get_binding?project=${encodeURIComponent(projectKey)}`;
       const binding = await this.fetchJson(bindingUrl);
@@ -148,10 +168,8 @@ export class SonarClient {
       if (err instanceof SonarApiError && (err.code === 'AUTH_FAILED' || err.code === 'RATE_LIMITED' || err.code === 'UNAVAILABLE')) {
         throw err;
       }
-      // 404 or 403 on single project binding is non-fatal; fall through to project_links
     }
 
-    // 2. Try project_links/search
     try {
       const linksUrl = `${this.baseUrl}/api/project_links/search?projectKey=${encodeURIComponent(projectKey)}`;
       const linksData = await this.fetchJson(linksUrl);
@@ -179,7 +197,6 @@ export class SonarClient {
     try {
       const projects = await this.listAccessibleProjects();
 
-      // Enrich projects with GitHub ALM binding / link metadata
       for (const proj of projects) {
         proj.githubRepo = await this.getProjectGitHubRepo(proj.key);
       }
@@ -256,7 +273,7 @@ export class SonarClient {
     }
   }
 
-  private normalize(raw: any): SonarIssue {
+  private normalize(raw: SonarIssuePayload): SonarIssue {
     return {
       key: raw.key,
       rule: raw.rule,
@@ -265,7 +282,7 @@ export class SonarClient {
       file: raw.component.split(':').pop() || '',
       line: raw.line || 0,
       message: raw.message,
-      effort: raw.debt || '0min',
+      effort: raw.effort || raw.debt || '0min',
     };
   }
 }

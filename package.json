@@ -2,12 +2,12 @@
   "name": "nightowl",
   "version": "1.0.0",
   "description": "NightOwl — Autonomous Tech-Debt Night Crew",
-  "main": "dist/index.js",
+  "main": "dist/main.js",
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "test": "jest",
-    "start": "node dist/index.js",
+    "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js",
+    "start": "node dist/main.js",
     "dashboard": "node dist/server/main.js"
   },
   "dependencies": {

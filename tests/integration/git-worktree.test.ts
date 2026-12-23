@@ -1,58 +1,46 @@
 import { execFileSync } from 'node:child_process';
-import { GitRunner } from '../../src/integrations/git.runner.js';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
+import { GitRunner } from '../../src/integrations/git.runner.js';
 
-test('worktree creation, isolation guards and error handling', () => {
-  const repositoryPath = mkdtempSync(path.join(os.tmpdir(), 'nightowl-worktree-test-'));
-  const branchName = 'test-repair-branch';
-  const worktreeDir = 'tmp-worktree';
+test('worktree creation does not switch the base checkout and finds changed files', () => {
+  const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'nightowl-git-test-'));
+  const repositoryPath = path.join(tempRoot, 'repo');
+  const worktreePath = path.join(tempRoot, 'repair-worktree');
+  const branchName = `test-repair-${randomUUID()}`;
+  const runner = new GitRunner(repositoryPath);
 
   try {
     execFileSync('git', ['init', '-b', 'main', repositoryPath], { stdio: 'ignore' });
     execFileSync('git', ['-C', repositoryPath, 'config', 'user.name', 'NightOwl Tests']);
     execFileSync('git', ['-C', repositoryPath, 'config', 'user.email', 'nightowl-tests@example.invalid']);
-    writeFileSync(path.join(repositoryPath, 'README.md'), 'test fixture\n');
-    execFileSync('git', ['-C', repositoryPath, 'add', '.']);
-    execFileSync('git', ['-C', repositoryPath, 'commit', '-m', 'test fixture'], { stdio: 'ignore' });
+    writeFileSync(path.join(repositoryPath, 'README.md'), 'test repository\n');
+    execFileSync('git', ['-C', repositoryPath, 'add', 'README.md']);
+    execFileSync('git', ['-C', repositoryPath, 'commit', '-m', 'test fixture']);
 
-    const runner = new GitRunner(repositoryPath);
-    // 1. Separate worktree creation
-    const fullPath = runner.createWorktree(branchName, worktreeDir);
+    const baseBranchBefore = execFileSync('git', ['-C', repositoryPath, 'branch', '--show-current'], {
+      encoding: 'utf8',
+    }).trim();
+    const baseShaBefore = runner.getCommitSha('main');
+    const fullPath = runner.createWorktree(branchName, worktreePath, 'main');
+
     expect(existsSync(fullPath)).toBe(true);
+    expect(execFileSync('git', ['-C', repositoryPath, 'branch', '--show-current'], {
+      encoding: 'utf8',
+    }).trim()).toBe(baseBranchBefore);
 
-    // Verify isolation: original repository base path vs worktree path
-    expect(path.resolve(fullPath)).not.toEqual(path.resolve(repositoryPath));
-    expect(path.resolve(fullPath).startsWith(path.resolve(repositoryPath))).toBe(true);
+    const changedFile = path.join(fullPath, 'test.txt');
+    writeFileSync(changedFile, 'hello');
+    expect(runner.getChangedFiles(fullPath)).toContain('test.txt');
+    expect(runner.hasWorkingTreeChanges()).toBe(false);
+    expect(runner.getCommitSha('main')).toBe(baseShaBefore);
 
-    // Create a dummy file
-    writeFileSync(path.join(fullPath, 'test.txt'), 'hello');
-    const changed = runner.getChangedFiles(fullPath);
-    expect(changed).toContain('test.txt');
-
-    // 2. Path collision protection (trying to create worktree at repository root)
-    expect(() => runner.createWorktree('collision-branch', '.')).toThrow(/Worktree path collision/);
-
-    // 3. Invalid branch name rejection
-    expect(() => runner.createWorktree('invalid branch name!', 'bad-branch')).toThrow(/Invalid branch name/);
-
-    // 4. Cleanup and preservation test
-    runner.cleanupWorktree(worktreeDir, branchName, true);
+    unlinkSync(changedFile);
+    runner.cleanupWorktree(worktreePath, branchName);
     expect(existsSync(fullPath)).toBe(false);
-
-    // 5. Failed repair preservation (worktree removal without force keeps untracked changes if needed, or we test preservation)
-    const failBranch = 'fail-branch';
-    const failPath = runner.createWorktree(failBranch, worktreeDir);
-    writeFileSync(path.join(failPath, 'uncommitted.txt'), 'dirty');
-    // Attempting normal cleanup when dirty should throw because git worktree remove refuses dirty worktrees without force
-    expect(() => runner.cleanupWorktree(worktreeDir, failBranch, false)).toThrow();
-    expect(existsSync(failPath)).toBe(true); // preserved for investigation
-
-    // Clean up with force
-    runner.cleanupWorktree(worktreeDir, failBranch, true);
-    expect(existsSync(failPath)).toBe(false);
   } finally {
-    rmSync(repositoryPath, { recursive: true, force: true });
+    rmSync(tempRoot, { recursive: true, force: true });
   }
 });

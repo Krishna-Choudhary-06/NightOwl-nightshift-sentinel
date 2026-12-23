@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { SonarIssue } from '../integrations/sonar.types.js';
 import { logger } from '../logging/run-logger.js';
+import { resolveGitExecutable } from './exec-resolver.js';
 
 export interface CommandRunResult {
   command: string;
@@ -63,7 +64,7 @@ export class VerificationService {
 
     try {
       // 1. Capture changed files before linking node_modules
-      const statusOutput = execFileSync('git', ['status', '--porcelain'], {
+      const statusOutput = execFileSync(resolveGitExecutable(), ['status', '--porcelain'], {
         cwd: worktreePath,
         encoding: 'utf8',
       });

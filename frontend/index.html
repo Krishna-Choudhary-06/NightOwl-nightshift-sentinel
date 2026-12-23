@@ -71,14 +71,14 @@
 
             <div class="card">
                 <h2>Repair Control Panel</h2>
-                <select id="repo-select" onchange="onRepoSelected()">
+                <select id="repo-select" aria-label="Select Repository" onchange="onRepoSelected()">
                     <option value="">Select Repository...</option>
                 </select>
                 <div id="selected-repo-details" class="meta-box hidden"></div>
                 <div id="selected-repo-warning" class="alert alert-warn hidden"></div>
                 <div id="selected-repo-sonar-mapper" class="meta-box hidden"></div>
 
-                <select id="mode-select" style="margin-top: 10px;" onchange="updateControlButtons()">
+                <select id="mode-select" aria-label="Select Repair Mode" style="margin-top: 10px;" onchange="updateControlButtons()">
                     <option value="SIMULATION">Simulation (Dry Run)</option>
                     <option value="REAL">Real Repair</option>
                 </select>
@@ -123,7 +123,7 @@
             <div class="card">
                 <h2>Clone from GitHub</h2>
                 <p class="desc">Paste a GitHub URL and NightOwl will clone and prepare it automatically.</p>
-                <input type="text" id="clone-url" placeholder="https://github.com/username/repair-test.git" />
+                <input type="text" id="clone-url" aria-label="GitHub Repository URL" placeholder="https://github.com/username/repair-test.git" />
                 <button class="btn" id="btn-clone" onclick="cloneRepository()">Clone Repository</button>
                 <div id="clone-status"></div>
                 <div id="clone-sonar-box" class="hidden"></div>

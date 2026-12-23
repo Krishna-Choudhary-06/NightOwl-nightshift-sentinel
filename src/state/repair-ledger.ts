@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { logger } from '../logging/run-logger.js';
 
 export type RepairRecordStatus = 'started' | 'changed' | 'failed' | 'local_checks_passed' | 'rejected';
 
@@ -82,6 +83,11 @@ export class RepairLedger {
     };
     document.entries[idempotencyKey] = next;
     await this.writeDocument(document);
+    logger.info('RepairLedger recorded repair state.', {
+      issueKey: entry.issueKey,
+      baseCommitSha: entry.baseCommitSha,
+      status: entry.status,
+    });
     return next;
   }
 

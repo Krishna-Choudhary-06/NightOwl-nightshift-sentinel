@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { resolveGitExecutable } from './exec-resolver.js';
 import { isPathWithinRoots, resolveSafeRealPath } from './local-folder-browser.js';
 
 export interface GitInspectionResult {
@@ -69,7 +70,7 @@ export function sanitizeRemoteUrl(rawUrl: string): string {
 }
 
 function runGit(args: string[], cwd: string, extraEnv?: Record<string, string>): string {
-    return execFileSync('git', args, {
+    return execFileSync(resolveGitExecutable(), args, {
         cwd,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -211,7 +212,7 @@ export function cloneGitHubRepository(
     }
 
     try {
-        execFileSync('git', ['clone', '--', parsed.normalizedUrl, destPath], {
+        execFileSync(resolveGitExecutable(), ['clone', '--', parsed.normalizedUrl, destPath], {
             cwd: safeCloneRoot,
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'pipe'],

@@ -1,3 +1,4 @@
+import { jest } from '@jest/globals';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -98,14 +99,13 @@ describe('SonarCloud Discovery & Per-Repository Issue Isolation', () => {
   });
 
   test('4, 5, 6. Handles 401 auth failure, 403 missing permissions, and 429 rate limit', async () => {
-    const client = new SonarClient({ token: 'bad', organization: 'my-org' });
-
     for (const [status, expected] of [
       [401, 'auth_failed'],
       [403, 'auth_failed'],
       [429, 'unavailable'],
     ] as const) {
       global.fetch = jest.fn(async () => ({ ok: false, status, statusText: 'Err' }) as any);
+      const client = new SonarClient({ token: 'bad', organization: 'my-org' });
       const res = await client.discoverProjectsForGitHubRepo('acme/repo');
       expect(res.status).toBe(expected);
     }

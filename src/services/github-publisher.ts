@@ -1,7 +1,8 @@
-import { execFileSync } from 'child_process';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import { logger } from '../logging/run-logger.js';
-import path from 'path';
-import fs from 'fs';
+import { resolveGitExecutable } from './exec-resolver.js';
 
 export interface PublicationResult {
   published: boolean;
@@ -13,6 +14,7 @@ export interface PublicationResult {
 export class GitHubPublisher {
   async publish(worktreePath: string, branchName: string, approvedFiles: string[]): Promise<PublicationResult> {
     logger.info(`Publishing branch ${branchName} from ${worktreePath}`);
+    const gitBin = resolveGitExecutable();
 
     try {
       // 0. Validate branch
@@ -20,25 +22,37 @@ export class GitHubPublisher {
         throw new Error(`Refusing to publish to protected branch: ${branchName}`);
       }
 
+      const resolvedWorktree = path.resolve(worktreePath);
+      for (const file of approvedFiles) {
+        if (path.isAbsolute(file)) {
+          throw new Error(`Approved file must be repository-relative: ${file}`);
+        }
+        const resolvedFile = path.resolve(resolvedWorktree, file);
+        const relativeFile = path.relative(resolvedWorktree, resolvedFile);
+        if (relativeFile === '..' || relativeFile.startsWith(`..${path.sep}`) || path.isAbsolute(relativeFile)) {
+          throw new Error(`Approved file is outside the worktree: ${file}`);
+        }
+      }
+
       // 1. Stage only approved files
       for (const file of approvedFiles) {
-        const fullPath = path.resolve(worktreePath, file);
+        const fullPath = path.resolve(resolvedWorktree, file);
         logger.info(`Staging ${fullPath}`);
-        // Ensure relative to worktree
-        const relativePath = path.relative(worktreePath, fullPath);
-        // Explicitly force add to ensure staging
+        const relativePath = path.relative(resolvedWorktree, fullPath);
         logger.info(`Running: git add -f ${relativePath}`);
-        // DEBUG: check file exists
         if (!fs.existsSync(fullPath)) {
-            logger.error(`File does not exist: ${fullPath}`);
-            continue;
+          logger.error(`File does not exist: ${fullPath}`);
+          continue;
         }
-        execFileSync('git', ['add', '-f', relativePath], { cwd: worktreePath });
+        execFileSync(gitBin, ['add', '-f', relativePath], { cwd: resolvedWorktree });
       }
 
       // 2. Commit
       try {
-        execFileSync('git', ['commit', '-m', `fix: automated repair for ${branchName}`], { cwd: worktreePath, shell: false });
+        execFileSync(gitBin, ['commit', '-m', `fix: automated repair for ${branchName}`], {
+          cwd: resolvedWorktree,
+          shell: false,
+        });
       } catch (e: any) {
         const combined = `${e?.message || ''}\n${e?.stdout?.toString() || ''}\n${e?.stderr?.toString() || ''}`;
         if (!combined.includes('nothing to commit')) throw e;
@@ -46,8 +60,8 @@ export class GitHubPublisher {
       }
 
       // 3. Push to remote (fail closed if push fails)
-      execFileSync('git', ['push', 'origin', branchName], {
-        cwd: worktreePath,
+      execFileSync(gitBin, ['push', 'origin', branchName], {
+        cwd: resolvedWorktree,
         shell: false,
         env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
       });
@@ -55,8 +69,8 @@ export class GitHubPublisher {
 
       let githubUrl = `https://github.com/org/repo/tree/${branchName}`;
       try {
-        const remoteUrl = execFileSync('git', ['remote', 'get-url', 'origin'], {
-          cwd: worktreePath,
+        const remoteUrl = execFileSync(gitBin, ['remote', 'get-url', 'origin'], {
+          cwd: resolvedWorktree,
           encoding: 'utf8',
         }).trim();
         const m = remoteUrl.match(/github\.com[:/]([^/]+\/[^/.]+?)(?:\.git)?$/i);

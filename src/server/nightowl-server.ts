@@ -56,6 +56,8 @@ export class NightOwlServer {
         { timestamp: new Date().toISOString(), message: 'NightOwl system initialized.', level: 'INFO' }
     ];
 
+    private initPromise: Promise<void> | null = null;
+
     constructor(options: {
         registryPath?: string;
         ledgerPath?: string;
@@ -72,7 +74,13 @@ export class NightOwlServer {
             options.ledgerPath ?? path.resolve(process.cwd(), 'state', 'repair-ledger.json')
         );
         this.browser = new LocalFolderBrowser(this.allowedRoots);
-        this.registry.init().catch(() => {});
+    }
+
+    private ensureInit(): Promise<void> {
+        if (!this.initPromise) {
+            this.initPromise = this.registry.init().catch(() => {});
+        }
+        return this.initPromise;
     }
 
     addLog(message: string, level = 'INFO') {
@@ -127,6 +135,7 @@ export class NightOwlServer {
     }
 
     async handleRequest(req: Request, res: Response) {
+        await this.ensureInit();
         const rawUrl = req.url || '/';
         const parsedUrl = new URL(rawUrl, 'http://localhost');
         const urlPath = parsedUrl.pathname;
@@ -254,9 +263,10 @@ export class NightOwlServer {
                 return;
             }
 
-            const sonarMatch = urlPath.match(/^\/api\/repositories\/([^/]+)\/sonar$/);
-            if (sonarMatch && method === 'POST') {
-                const repoId = decodeURIComponent(sonarMatch[1]);
+            const pathParts = urlPath.split('/');
+            const isRepoSubRoute = pathParts.length === 5 && pathParts[1] === 'api' && pathParts[2] === 'repositories' && pathParts[3].length > 0;
+            if (isRepoSubRoute && pathParts[4] === 'sonar' && method === 'POST') {
+                const repoId = decodeURIComponent(pathParts[3]);
                 const repo = this.registry.getRepository(repoId);
                 if (!repo) {
                     res.status(404).json({ error: 'Repository not found' });
@@ -287,9 +297,8 @@ export class NightOwlServer {
                 return;
             }
 
-            const remoteMatch = urlPath.match(/^\/api\/repositories\/([^/]+)\/remote$/);
-            if (remoteMatch && method === 'POST') {
-                const repoId = decodeURIComponent(remoteMatch[1]);
+            if (isRepoSubRoute && pathParts[4] === 'remote' && method === 'POST') {
+                const repoId = decodeURIComponent(pathParts[3]);
                 const remoteUrl = req.body?.remoteUrl;
                 if (!remoteUrl) {
                     res.status(400).json({ error: 'Missing remoteUrl' });

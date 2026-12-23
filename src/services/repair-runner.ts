@@ -6,6 +6,7 @@ import { TirionResult, TirionRunner } from '../integrations/tirion.runner.js';
 import { logger } from '../logging/run-logger.js';
 import { IssuePolicy } from '../safety/issue-policy.js';
 import { RepairLedger } from '../state/repair-ledger.js';
+import { resolveGitExecutable } from './exec-resolver.js';
 import { GitHubPublisher } from './github-publisher.js';
 import { RegisteredRepository } from './repository-registry.js';
 import { VerificationResult, VerificationService } from './verification-service.js';
@@ -36,7 +37,7 @@ export interface RunSummary {
 
 function resolveCurrentHeadCommit(repoPath: string, fallback: string): string {
   try {
-    return execFileSync('git', ['rev-parse', 'HEAD'], {
+    return execFileSync(resolveGitExecutable(), ['rev-parse', 'HEAD'], {
       cwd: repoPath,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -66,11 +67,12 @@ function saveFailureEvidence(params: {
     let gitDiff = '';
     let gitStatus = '';
     try {
-      gitStatus = execFileSync('git', ['status', '--porcelain'], {
+      const gitBin = resolveGitExecutable();
+      gitStatus = execFileSync(gitBin, ['status', '--porcelain'], {
         cwd: params.worktreePath,
         encoding: 'utf8',
       });
-      gitDiff = execFileSync('git', ['diff'], {
+      gitDiff = execFileSync(gitBin, ['diff'], {
         cwd: params.worktreePath,
         encoding: 'utf8',
       });
@@ -312,7 +314,7 @@ export async function runAutonomousRepairForRepository(
 
       let committedFiles: string[] = [];
       try {
-        const committedRaw = execFileSync('git', ['diff', '--name-only', `${baseCommit}..HEAD`], {
+        const committedRaw = execFileSync(resolveGitExecutable(), ['diff', '--name-only', `${baseCommit}..HEAD`], {
           cwd: worktreePath,
           encoding: 'utf8',
         });

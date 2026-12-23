@@ -52,4 +52,7 @@ async function testServer() {
     });
 }
 
-testServer();
+testServer().catch(err => {
+    console.error('Acceptance test failed:', err);
+    process.exitCode = 1;
+});

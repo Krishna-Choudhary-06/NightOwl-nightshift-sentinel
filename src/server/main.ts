@@ -47,21 +47,39 @@ const server = http.createServer(async (req, res) => {
         return;
     }
 
-    // Serve static files
-    let filePath = path.join(FRONTEND_DIR, url === '/' ? 'index.html' : url);
-    if (!filePath.startsWith(FRONTEND_DIR)) {
+    // Serve static files safely (prevent path traversal S2083)
+    const [urlPath] = url.split('?');
+    const relativeRequested = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
+    const realFrontendDir = fs.realpathSync(FRONTEND_DIR);
+    const candidatePath = path.resolve(realFrontendDir, relativeRequested);
+    if (!candidatePath.startsWith(realFrontendDir + path.sep)) {
         res.statusCode = 403;
         res.end('Forbidden');
         return;
     }
 
-    fs.readFile(filePath, (err, content) => {
+    let safeFilePath: string;
+    try {
+        safeFilePath = fs.realpathSync(candidatePath);
+    } catch {
+        res.statusCode = 404;
+        res.end('Not Found');
+        return;
+    }
+
+    if (!safeFilePath.startsWith(realFrontendDir + path.sep)) {
+        res.statusCode = 403;
+        res.end('Forbidden');
+        return;
+    }
+
+    fs.readFile(safeFilePath, (err, content) => {
         if (err) {
             res.statusCode = err.code === 'ENOENT' ? 404 : 500;
             res.end(err.code === 'ENOENT' ? 'Not Found' : 'Internal Server Error');
             return;
         }
-        const ext = path.extname(filePath);
+        const ext = path.extname(safeFilePath);
         const contentType = {
             '.html': 'text/html',
             '.js': 'text/javascript',

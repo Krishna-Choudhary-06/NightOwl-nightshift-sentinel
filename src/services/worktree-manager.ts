@@ -1,4 +1,4 @@
-import { execFileSync, execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { logger } from '../logging/run-logger.js';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -50,7 +50,10 @@ export class WorktreeManager {
 
   isWorktreeDirty(worktreePath: string): boolean {
     try {
-      const output = execSync('git status --porcelain', { cwd: worktreePath }).toString().trim();
+      const output = execFileSync('git', ['status', '--porcelain'], {
+        cwd: worktreePath,
+        encoding: 'utf8',
+      }).trim();
       return output.length > 0;
     } catch (e) {
       return false;
@@ -61,7 +64,8 @@ export class WorktreeManager {
     const resolvedRepo = path.resolve(repoPath);
     const resolvedWorktree = path.resolve(worktreePath);
 
-    if (!resolvedWorktree.startsWith(this.managedRoot)) {
+    const relativeWorktree = path.relative(this.managedRoot, resolvedWorktree);
+    if (relativeWorktree === '..' || relativeWorktree.startsWith(`..${path.sep}`) || path.isAbsolute(relativeWorktree)) {
       throw new Error(`Security violation: Worktree path ${resolvedWorktree} is outside managed root.`);
     }
 
