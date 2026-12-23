@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import type { JsonObject } from '@future-agi/omega-core';
 import { tool } from '@future-agi/omega-core/framework';
@@ -100,8 +100,32 @@ export async function verifyRepair(input: FixerOutput, ledger?: RepairLedger): P
     return output;
   }
 
-  const build = await runNpmScript(input.worktreePath, ['run', 'build']);
-  const tests = await runNpmScript(input.worktreePath, ['test', '--', '--runInBand']);
+  let linkedNodeModules = false;
+  const repoNodeModules = path.join(input.repositoryPath, 'node_modules');
+  const worktreeNodeModules = path.join(input.worktreePath, 'node_modules');
+  if (existsSync(repoNodeModules) && !existsSync(worktreeNodeModules)) {
+    try {
+      symlinkSync(repoNodeModules, worktreeNodeModules, process.platform === 'win32' ? 'junction' : 'dir');
+      linkedNodeModules = true;
+    } catch {
+      // Non-fatal: continue even if symlink/junction is not permitted
+    }
+  }
+
+  let build: { exitCode: number | null; timedOut: boolean };
+  let tests: { exitCode: number | null; timedOut: boolean };
+  try {
+    build = await runNpmScript(input.worktreePath, ['run', 'build']);
+    tests = await runNpmScript(input.worktreePath, ['test']);
+  } finally {
+    if (linkedNodeModules && existsSync(worktreeNodeModules)) {
+      try {
+        rmSync(worktreeNodeModules, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup failure on temporary junction
+      }
+    }
+  }
   const localChecksPassed = build.exitCode === 0 && !build.timedOut &&
     tests.exitCode === 0 && !tests.timedOut;
 
