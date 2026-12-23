@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NightOwl Dashboard</title>
+    <style>
+        :root { --bg: #0f172a; --fg: #f8fafc; --card: #1e293b; --accent: #38bdf8; --border: #334155; }
+        body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); margin: 0; padding: 20px; }
+        .container { max-width: 1240px; margin: 0 auto; }
+        h1 { color: var(--accent); border-bottom: 1px solid var(--border); padding-bottom: 15px; display: flex; justify-content: space-between; align-items: center; }
+        .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 20px; margin-bottom: 25px; }
+        .card { background: var(--card); border: 1px solid var(--border); padding: 20px; border-radius: 8px; }
+        .card h2 { margin-top: 0; font-size: 1.1rem; color: var(--accent); border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+        .desc { color: #94a3b8; font-size: 0.88rem; margin-top: 0; margin-bottom: 14px; }
+        .stats-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 15px; }
+        .stat-box { background: rgba(255,255,255,0.03); padding: 15px; border-radius: 6px; text-align: center; }
+        .stat-num { font-size: 1.8rem; font-weight: bold; color: #38bdf8; }
+        .stat-label { font-size: 0.85rem; color: #94a3b8; margin-top: 5px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.88rem; }
+        th, td { text-align: left; padding: 10px; border-bottom: 1px solid var(--border); }
+        th { color: #94a3b8; }
+        .badge { padding: 3px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: bold; display: inline-block; }
+        .badge-success { background: rgba(34, 197, 94, 0.2); color: #4ade80; }
+        .badge-danger { background: rgba(239, 68, 68, 0.2); color: #f87171; }
+        .badge-warning { background: rgba(234, 179, 8, 0.2); color: #facc15; }
+        .badge-info { background: rgba(56, 189, 248, 0.2); color: #38bdf8; }
+        .btn { background: #0284c7; color: white; border: none; padding: 8px 14px; border-radius: 4px; cursor: pointer; font-weight: bold; margin-right: 6px; font-size: 0.85rem; }
+        .btn:hover:not(:disabled) { background: #0ea5e9; }
+        .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+        .btn-secondary { background: #334155; }
+        .btn-secondary:hover:not(:disabled) { background: #475569; }
+        .btn-danger { background: #dc2626; }
+        .btn-danger:hover:not(:disabled) { background: #ef4444; }
+        .logs-box { background: #090d16; padding: 10px; border-radius: 4px; font-family: monospace; font-size: 0.8rem; height: 170px; overflow-y: auto; color: #cbd5e1; }
+        input, select { background: #0f172a; border: 1px solid var(--border); color: white; padding: 8px 10px; border-radius: 4px; width: 100%; margin-bottom: 10px; box-sizing: border-box; font-size: 0.9rem; }
+        .meta-box { background: rgba(15, 23, 42, 0.65); border: 1px solid var(--border); border-radius: 6px; padding: 12px; margin-top: 12px; font-size: 0.84rem; line-height: 1.5; }
+        .meta-row { display: flex; justify-content: space-between; gap: 10px; border-bottom: 1px solid rgba(51,65,85,0.45); padding: 4px 0; }
+        .meta-row:last-child { border-bottom: none; }
+        .meta-key { color: #94a3b8; }
+        .meta-val { color: #f8fafc; font-family: monospace; word-break: break-all; text-align: right; }
+        .alert { padding: 10px 12px; border-radius: 6px; font-size: 0.84rem; margin-top: 10px; }
+        .alert-warn { background: rgba(234, 179, 8, 0.14); border: 1px solid rgba(234, 179, 8, 0.4); color: #fde047; }
+        .alert-err { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5; }
+        .alert-ok { background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.4); color: #86efac; }
+        .folder-browser { background: #0f172a; border: 1px solid var(--border); border-radius: 6px; padding: 12px; margin-top: 12px; }
+        .folder-list { max-height: 180px; overflow-y: auto; margin: 8px 0; border: 1px solid var(--border); border-radius: 4px; }
+        .folder-item { padding: 7px 10px; border-bottom: 1px solid rgba(51,65,85,0.5); cursor: pointer; display: flex; justify-content: space-between; align-items: center; font-size: 0.86rem; }
+        .folder-item:hover { background: rgba(56, 189, 248, 0.1); }
+        .hidden { display: none; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>
+            NightOwl Dashboard
+            <span style="font-size: 0.9rem;" id="run-status-badge" class="badge badge-warning">IDLE</span>
+        </h1>
+
+        <!-- OVERVIEW & REPAIR CONTROL -->
+        <div class="grid">
+            <div class="card">
+                <h2>System Overview</h2>
+                <div class="stats-grid">
+                    <div class="stat-box"><div class="stat-num" id="stat-repos">-</div><div class="stat-label">Repositories</div></div>
+                    <div class="stat-box"><div class="stat-num" id="stat-issues">-</div><div class="stat-label">Total Issues</div></div>
+                    <div class="stat-box"><div class="stat-num" id="stat-eligible" style="color: #4ade80;">-</div><div class="stat-label">Eligible Issues</div></div>
+                    <div class="stat-box"><div class="stat-num" id="stat-repairs" style="color: #facc15;">-</div><div class="stat-label">Successful Repairs</div></div>
+                </div>
+            </div>
+
+            <div class="card">
+                <h2>Repair Control Panel</h2>
+                <select id="repo-select" onchange="onRepoSelected()">
+                    <option value="">Select Repository...</option>
+                </select>
+                <div id="selected-repo-details" class="meta-box hidden"></div>
+                <div id="selected-repo-warning" class="alert alert-warn hidden"></div>
+                <div id="selected-repo-sonar-mapper" class="meta-box hidden"></div>
+
+                <select id="mode-select" style="margin-top: 10px;" onchange="updateControlButtons()">
+                    <option value="SIMULATION">Simulation (Dry Run)</option>
+                    <option value="REAL">Real Repair</option>
+                </select>
+                <div>
+                    <button class="btn" id="btn-start" onclick="controlRun('start')">Start Run</button>
+                    <button class="btn" onclick="controlRun('pause')">Pause</button>
+                    <button class="btn" onclick="controlRun('resume')">Resume</button>
+                    <button class="btn btn-danger" onclick="controlRun('stop')">Stop</button>
+                </div>
+                <p style="margin-bottom: 0; font-size: 0.88rem; color: #94a3b8;">
+                    Run ID: <span id="control-run-id" style="font-family: monospace; color: #38bdf8;">None</span> |
+                    Stage: <span id="control-stage" style="color: #f8fafc;">IDLE</span>
+                </p>
+            </div>
+        </div>
+
+        <!-- ADD REPOSITORY: TWO CLEAR CONNECTION METHODS -->
+        <div class="grid">
+            <!-- CARD 1: EXISTING LOCAL REPOSITORY -->
+            <div class="card">
+                <h2>Use Local Repository</h2>
+                <p class="desc">Select an existing Git project from your computer.</p>
+                <button class="btn" onclick="openFolderBrowser()">Browse Local Repository</button>
+                <span style="font-size: 0.78rem; color: #64748b;">Server-assisted folder navigator (scoped to allowed roots)</span>
+
+                <div id="folder-browser" class="folder-browser hidden">
+                    <div id="root-buttons" style="margin-bottom: 8px;"></div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.8rem; color: #94a3b8;">
+                        <span id="browser-current-path" style="font-family: monospace; word-break: break-all;"></span>
+                        <button class="btn btn-secondary" id="btn-folder-up" onclick="browseUp()" style="padding: 4px 8px; font-size: 0.75rem;">Up</button>
+                    </div>
+                    <div id="folder-list" class="folder-list"></div>
+                    <button class="btn" id="btn-select-folder" onclick="inspectSelectedFolder()">Select This Folder</button>
+                    <button class="btn btn-secondary" onclick="closeFolderBrowser()">Close</button>
+                </div>
+
+                <div id="local-preview" class="hidden"></div>
+                <div id="local-sonar-box" class="hidden"></div>
+            </div>
+
+            <!-- CARD 2: CLONE FROM GITHUB -->
+            <div class="card">
+                <h2>Clone from GitHub</h2>
+                <p class="desc">Paste a GitHub URL and NightOwl will clone and prepare it automatically.</p>
+                <input type="text" id="clone-url" placeholder="https://github.com/username/repair-test.git" />
+                <button class="btn" id="btn-clone" onclick="cloneRepository()">Clone Repository</button>
+                <div id="clone-status"></div>
+                <div id="clone-sonar-box" class="hidden"></div>
+            </div>
+        </div>
+
+        <!-- ISSUE EXPLORER -->
+        <div class="card" style="margin-bottom: 25px;">
+            <h2>Issue Explorer</h2>
+            <div style="max-height: 220px; overflow-y: auto;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Key</th>
+                            <th>Rule</th>
+                            <th>Severity</th>
+                            <th>Type</th>
+                            <th>File:Line</th>
+                            <th>Eligible</th>
+                            <th>Reason</th>
+                        </tr>
+                    </thead>
+                    <tbody id="issues-table">
+                        <tr><td colspan="7" style="text-align: center; color: #94a3b8;">Select a repository with SonarCloud connected to view issues.</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- LOGS & REPAIR HISTORY -->
+        <div class="grid">
+            <div class="card">
+                <h2>Live Execution Logs</h2>
+                <div class="logs-box" id="logs-container">Loading logs...</div>
+                <button class="btn" style="margin-top:10px; font-size: 0.75rem;" onclick="downloadLogs()">Download Logs</button>
+            </div>
+            <div class="card">
+                <h2>Repair History</h2>
+                <div style="max-height: 185px; overflow-y: auto;">
+                    <table>
+                        <thead>
+                            <tr><th>Issue</th><th>Status</th><th>Branch</th><th>Reason</th></tr>
+                        </thead>
+                        <tbody id="history-table">
+                            <tr><td colspan="4" style="text-align: center; color: #94a3b8;">No repair history recorded.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let currentBrowsePath = '';
+        let currentParentPath = null;
+        let cachedRepos = [];
+        let inspectedLocal = null;
+
+        async function fetchJSON(url, options = {}) {
+            try {
+                const res = await fetch(url, options);
+                const data = await res.json();
+                return { ok: res.ok, status: res.status, data };
+            } catch (e) {
+                return { ok: false, status: 0, data: { error: e.message } };
+            }
+        }
+
+        function formatSonarStatus(status) {
+            const map = {
+                connected: { text: 'Connected automatically', cls: 'badge-success' },
+                multiple_matches: { text: 'Select matching project', cls: 'badge-warning' },
+                not_detected: { text: 'Not detected', cls: 'badge-warning' },
+                auth_failed: { text: 'Authentication failed', cls: 'badge-danger' },
+                unavailable: { text: 'Connection unavailable', cls: 'badge-danger' },
+                unconfigured: { text: 'Not detected (Sonar env unconfigured)', cls: 'badge-warning' },
+            };
+            return map[status] || { text: status || 'Unknown', cls: 'badge-warning' };
+        }
+
+        async function loadData() {
+            const selectedId = document.getElementById('repo-select').value;
+            const query = selectedId ? `?repositoryId=${encodeURIComponent(selectedId)}` : '';
+
+            const [overviewRes, reposRes, issuesRes, historyRes, logsRes] = await Promise.all([
+                fetchJSON('/api/overview' + query),
+                fetchJSON('/api/repositories'),
+                fetchJSON('/api/issues' + query),
+                fetchJSON('/api/history'),
+                fetchJSON('/api/logs'),
+            ]);
+
+            if (overviewRes.ok && overviewRes.data) {
+                const overview = overviewRes.data;
+                document.getElementById('stat-repos').innerText = overview.totalRepositories;
+                document.getElementById('stat-issues').innerText = overview.totalIssues;
+                document.getElementById('stat-eligible').innerText = overview.eligibleIssues;
+                document.getElementById('stat-repairs').innerText = overview.successfulRepairs;
+
+                const run = overview.activeRun;
+                const badge = document.getElementById('run-status-badge');
+                badge.innerText = run.state;
+                badge.className = 'badge ' + (run.state === 'RUNNING' ? 'badge-success' : run.state === 'PAUSED' ? 'badge-warning' : 'badge-danger');
+                document.getElementById('control-run-id').innerText = run.runId || 'None';
+                document.getElementById('control-stage').innerText = run.stage + (run.currentIssue ? ` (${run.currentIssue})` : '');
+            }
+
+            if (reposRes.ok && Array.isArray(reposRes.data)) {
+                cachedRepos = reposRes.data;
+                renderRepoDropdown(selectedId);
+            }
+
+            if (issuesRes.ok && Array.isArray(issuesRes.data)) {
+                const tbody = document.getElementById('issues-table');
+                if (!selectedId) {
+                    tbody.innerHTML = '<tr><td colspan="7" style="text-align: center; color: #94a3b8;">Select a repository to view its SonarCloud issues.</td></tr>';
+                } else if (issuesRes.data.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="7" style="text-align: center; color: #94a3b8;">No unresolved issues found (or SonarCloud not mapped).</td></tr>';
+                } else {
+                    tbody.innerHTML = issuesRes.data.map(i => `
+                        <tr>
+                            <td>${i.key}</td>
+                            <td>${i.rule}</td>
+                            <td>${i.severity}</td>
+                            <td>${i.type}</td>
+                            <td>${i.file}:${i.line}</td>
+                            <td><span class="badge ${i.isSafe ? 'badge-success' : 'badge-danger'}">${i.isSafe ? 'YES' : 'NO'}</span></td>
+                            <td>${i.rejectionReason}</td>
+                        </tr>
+                    `).join('');
+                }
+            }
+
+            if (historyRes.ok && Array.isArray(historyRes.data)) {
+                const tbody = document.getElementById('history-table');
+                tbody.innerHTML = historyRes.data.length
+                    ? historyRes.data.map(h => `
+                        <tr>
+                            <td>${h.issueKey}</td>
+                            <td><span class="badge ${h.status === 'local_checks_passed' ? 'badge-success' : 'badge-danger'}">${h.status}</span></td>
+                            <td>${h.branchName || '-'}</td>
+                            <td>${h.reason}</td>
+                        </tr>
+                    `).join('')
+                    : '<tr><td colspan="4" style="text-align: center; color: #94a3b8;">No repair history recorded.</td></tr>';
+            }
+
+            if (logsRes.ok && Array.isArray(logsRes.data)) {
+                const container = document.getElementById('logs-container');
+                container.innerHTML = logsRes.data.map(l => `<div>[${l.timestamp.split('T')[1].split('.')[0]}] [${l.level}] ${l.message}</div>`).join('');
+                container.scrollTop = container.scrollHeight;
+            }
+        }
+
+        function renderRepoDropdown(selectedId) {
+            const select = document.getElementById('repo-select');
+            const prev = selectedId || select.value;
+            select.innerHTML = '<option value="">Select Repository...</option>';
+            cachedRepos.forEach(r => {
+                const opt = document.createElement('option');
+                opt.value = r.id;
+                const ownerRepo = r.githubOwnerRepo || 'local-only';
+                const sonarLabel = formatSonarStatus(r.sonarConnectionStatus).text;
+                opt.text = `${r.name} (${ownerRepo} • ${r.sourceType} • Sonar: ${sonarLabel})`;
+                select.add(opt);
+            });
+            if (prev && cachedRepos.some(r => r.id === prev)) {
+                select.value = prev;
+            }
+            updateSelectedRepoDetails();
+        }
+
+        function onRepoSelected() {
+            updateSelectedRepoDetails();
+            loadData();
+        }
+
+        async function updateSelectedRepoDetails() {
+            const id = document.getElementById('repo-select').value;
+            const detailsEl = document.getElementById('selected-repo-details');
+            const warnEl = document.getElementById('selected-repo-warning');
+            const mapperEl = document.getElementById('selected-repo-sonar-mapper');
+            const repo = cachedRepos.find(r => r.id === id);
+
+            if (!repo) {
+                detailsEl.classList.add('hidden');
+                warnEl.classList.add('hidden');
+                mapperEl.classList.add('hidden');
+                updateControlButtons();
+                return;
+            }
+
+            const sonarBadge = formatSonarStatus(repo.sonarConnectionStatus);
+            detailsEl.innerHTML = `
+                <div class="meta-row"><span class="meta-key">Source</span><span class="meta-val">${repo.sourceType}</span></div>
+                <div class="meta-row"><span class="meta-key">Local Path</span><span class="meta-val">${repo.localPath}</span></div>
+                <div class="meta-row"><span class="meta-key">GitHub Remote</span><span class="meta-val">${repo.remoteUrl || 'Not configured'}</span></div>
+                <div class="meta-row"><span class="meta-key">Branch / Commit</span><span class="meta-val">${repo.defaultBranch} @ ${(repo.currentBaseCommit || '').slice(0, 7)}</span></div>
+                <div class="meta-row"><span class="meta-key">SonarCloud Project</span><span class="meta-val">${repo.sonarProjectKey || 'Not mapped'} <span class="badge ${sonarBadge.cls}">${sonarBadge.text}</span></span></div>
+            `;
+            detailsEl.classList.remove('hidden');
+
+            const issues = [];
+            if (!repo.sonarProjectKey) issues.push('SonarCloud project is not mapped.');
+            if (!repo.remoteUrl) issues.push('No GitHub remote configured (publishing disabled).');
+            if (issues.length > 0) {
+                warnEl.innerText = issues.join(' ') + ' Real Repair is disabled until resolved.';
+                warnEl.classList.remove('hidden');
+            } else {
+                warnEl.classList.add('hidden');
+            }
+
+            if (!repo.sonarProjectKey) {
+                if (mapperEl.dataset.loadedFor !== repo.id) {
+                    mapperEl.dataset.loadedFor = repo.id;
+                    mapperEl.innerHTML = '<span style="color:#94a3b8;">Loading accessible SonarCloud projects...</span>';
+                    mapperEl.classList.remove('hidden');
+                    const projRes = await fetchJSON('/api/sonar/projects');
+                    const projects = projRes.data?.projects || [];
+                    if (projects.length > 0) {
+                        const opts = projects.map(p => `<option value="${escapeHtml(p.key)}">${escapeHtml(p.name)} (${escapeHtml(p.key)})</option>`).join('');
+                        mapperEl.innerHTML = `
+                            <div style="margin-bottom:6px; color:#38bdf8; font-weight:bold;">Map SonarCloud Project</div>
+                            <select id="control-sonar-select">${opts}</select>
+                            <button class="btn" onclick="connectControlSonar('${escapeHtml(repo.id)}')">Connect Selected Project</button>
+                            <button class="btn btn-secondary" onclick="retryControlSonar('${escapeHtml(repo.id)}')">Retry Discovery</button>
+                        `;
+                    } else {
+                        mapperEl.innerHTML = `<span style="color:#fca5a5;">${escapeHtml(projRes.data?.error || 'No accessible SonarCloud projects found.')}</span>`;
+                    }
+                } else {
+                    mapperEl.classList.remove('hidden');
+                }
+            } else {
+                mapperEl.classList.add('hidden');
+            }
+            updateControlButtons();
+        }
+
+        async function connectControlSonar(repoId) {
+            const projectKey = document.getElementById('control-sonar-select').value;
+            const res = await fetchJSON(`/api/repositories/${encodeURIComponent(repoId)}/sonar`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sonarProjectKey: projectKey })
+            });
+            if (res.ok) {
+                document.getElementById('selected-repo-sonar-mapper').dataset.loadedFor = '';
+                await loadData();
+            } else {
+                alert(res.data?.error || 'Failed to connect SonarCloud project');
+            }
+        }
+
+        async function retryControlSonar(repoId) {
+            const res = await fetchJSON(`/api/repositories/${encodeURIComponent(repoId)}/sonar`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'rediscover' })
+            });
+            if (res.ok) {
+                document.getElementById('selected-repo-sonar-mapper').dataset.loadedFor = '';
+                await loadData();
+            }
+        }
+
+        function updateControlButtons() {
+            const id = document.getElementById('repo-select').value;
+            const mode = document.getElementById('mode-select').value;
+            const repo = cachedRepos.find(r => r.id === id);
+            const startBtn = document.getElementById('btn-start');
+
+            if (!repo || !repo.sonarProjectKey) {
+                startBtn.disabled = true;
+                return;
+            }
+            if (mode === 'REAL' && !repo.remoteUrl) {
+                startBtn.disabled = true;
+                return;
+            }
+            startBtn.disabled = false;
+        }
+
+        function escapeHtml(str) {
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/"/g, '&quot;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+        }
+
+        // --- OPTION A: LOCAL REPOSITORY BROWSER ---
+        async function openFolderBrowser() {
+            document.getElementById('folder-browser').classList.remove('hidden');
+            const res = await fetchJSON('/api/local-roots');
+            if (!res.ok) return alert('Failed to load allowed roots: ' + (res.data?.error || 'Unknown error'));
+            const roots = res.data.roots || [];
+            const rootBtns = document.getElementById('root-buttons');
+            rootBtns.innerHTML = roots.map(r => `<button class="btn btn-secondary" style="padding:4px 8px; font-size:0.75rem;" data-path="${escapeHtml(r.path)}" onclick="browseFolder(this.dataset.path)">${escapeHtml(r.name)}</button>`).join('');
+            if (roots.length > 0) {
+                await browseFolder(roots[0].path);
+            }
+        }
+
+        function closeFolderBrowser() {
+            document.getElementById('folder-browser').classList.add('hidden');
+        }
+
+        async function browseFolder(targetPath) {
+            const res = await fetchJSON('/api/local-folders?path=' + encodeURIComponent(targetPath));
+            if (!res.ok) return alert(res.data?.error || 'Cannot open folder');
+
+            currentBrowsePath = res.data.currentPath;
+            currentParentPath = res.data.parentPath;
+            document.getElementById('browser-current-path').innerText = currentBrowsePath + (res.data.isGitRepo ? ' [GIT REPO]' : '');
+            document.getElementById('btn-folder-up').disabled = !currentParentPath;
+
+            const list = document.getElementById('folder-list');
+            const folders = res.data.folders || [];
+            list.innerHTML = folders.length
+                ? folders.map(f => `
+                    <div class="folder-item" data-path="${escapeHtml(f.path)}" onclick="browseFolder(this.dataset.path)">
+                        <span>📁 ${escapeHtml(f.name)}</span>
+                        ${f.isGitRepo ? '<span class="badge badge-success">GIT</span>' : ''}
+                    </div>
+                `).join('')
+                : '<div style="padding:10px; color:#64748b; font-size:0.82rem;">No subfolders</div>';
+        }
+
+        function browseUp() {
+            if (currentParentPath) browseFolder(currentParentPath);
+        }
+
+        async function inspectSelectedFolder() {
+            if (!currentBrowsePath) return;
+            const res = await fetchJSON('/api/repositories/local/inspect', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ path: currentBrowsePath })
+            });
+
+            const preview = document.getElementById('local-preview');
+            preview.classList.remove('hidden');
+
+            if (!res.ok) {
+                inspectedLocal = null;
+                preview.innerHTML = `<div class="alert alert-err">${res.data?.error || 'Invalid Git repository'}</div>`;
+                return;
+            }
+
+            const { inspection, duplicate } = res.data;
+            inspectedLocal = inspection;
+            const warningsHtml = (inspection.warnings || []).map(w => `<div class="alert alert-warn">${w}</div>`).join('');
+            const dupHtml = duplicate ? `<div class="alert alert-err">Duplicate: Already registered as "${duplicate.name}".</div>` : '';
+
+            preview.innerHTML = `
+                <div class="meta-box">
+                    <div class="meta-row"><span class="meta-key">Repository Name</span><span class="meta-val">${inspection.name}</span></div>
+                    <div class="meta-row"><span class="meta-key">Local Path</span><span class="meta-val">${inspection.repoRoot}</span></div>
+                    <div class="meta-row"><span class="meta-key">Git Branch</span><span class="meta-val">${inspection.defaultBranch}</span></div>
+                    <div class="meta-row"><span class="meta-key">Latest Commit</span><span class="meta-val">${inspection.currentBaseCommit.slice(0, 10)}</span></div>
+                    <div class="meta-row"><span class="meta-key">GitHub Remote</span><span class="meta-val">${inspection.remoteUrl || 'Not configured (publishing disabled)'}</span></div>
+                    <div class="meta-row"><span class="meta-key">Working Tree</span><span class="meta-val">${inspection.isDirty ? `Dirty (${inspection.dirtyFiles.length} file(s))` : 'Clean'}</span></div>
+                </div>
+                ${warningsHtml}
+                ${dupHtml}
+                ${!inspection.remoteUrl ? '<input type="text" id="local-optional-remote" style="margin-top:10px;" placeholder="Optional: https://github.com/owner/repo.git" />' : ''}
+                <button class="btn" style="margin-top:10px;" ${duplicate ? 'disabled' : ''} onclick="registerLocalRepo()">Register Local Repository</button>
+            `;
+        }
+
+        async function registerLocalRepo() {
+            if (!inspectedLocal) return;
+            const optRemoteEl = document.getElementById('local-optional-remote');
+            const remoteUrl = optRemoteEl ? optRemoteEl.value.trim() : undefined;
+
+            const res = await fetchJSON('/api/repositories/local', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ path: inspectedLocal.repoRoot, remoteUrl })
+            });
+
+            if (!res.ok) {
+                document.getElementById('local-sonar-box').classList.remove('hidden');
+                document.getElementById('local-sonar-box').innerHTML = `<div class="alert alert-err">${res.data?.error || 'Registration failed'}</div>`;
+                return;
+            }
+
+            closeFolderBrowser();
+            renderSonarDiscoveryBox('local-sonar-box', res.data.repository, res.data.sonarDiscovery);
+            await loadData();
+            document.getElementById('repo-select').value = res.data.repository.id;
+            onRepoSelected();
+        }
+
+        // --- OPTION B: CLONE FROM GITHUB ---
+        async function cloneRepository() {
+            const url = document.getElementById('clone-url').value.trim();
+            if (!url) return alert('Paste a GitHub repository URL first.');
+
+            const btn = document.getElementById('btn-clone');
+            const statusEl = document.getElementById('clone-status');
+            btn.disabled = true;
+            btn.innerText = 'Cloning...';
+            statusEl.innerHTML = '<div class="alert alert-ok">Cloning repository into managed workspace...</div>';
+
+            const res = await fetchJSON('/api/repositories/clone', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ remoteUrl: url })
+            });
+
+            btn.disabled = false;
+            btn.innerText = 'Clone Repository';
+
+            if (!res.ok) {
+                statusEl.innerHTML = `<div class="alert alert-err">${res.data?.error || 'Clone failed'}</div>`;
+                return;
+            }
+
+            const { repository, inspection, sonarDiscovery } = res.data;
+            const sonarBadge = formatSonarStatus(repository.sonarConnectionStatus);
+            statusEl.innerHTML = `
+                <div class="meta-box">
+                    <div class="meta-row"><span class="meta-key">Repository Name</span><span class="meta-val">${repository.name}</span></div>
+                    <div class="meta-row"><span class="meta-key">Clone Destination</span><span class="meta-val">${repository.localPath}</span></div>
+                    <div class="meta-row"><span class="meta-key">GitHub Remote</span><span class="meta-val">${repository.remoteUrl}</span></div>
+                    <div class="meta-row"><span class="meta-key">Default Branch</span><span class="meta-val">${repository.defaultBranch}</span></div>
+                    <div class="meta-row"><span class="meta-key">Latest Commit</span><span class="meta-val">${(inspection?.currentBaseCommit || repository.currentBaseCommit).slice(0, 10)}</span></div>
+                    <div class="meta-row"><span class="meta-key">SonarCloud</span><span class="meta-val"><span class="badge ${sonarBadge.cls}">${sonarBadge.text}</span></span></div>
+                </div>
+            `;
+            document.getElementById('clone-url').value = '';
+            renderSonarDiscoveryBox('clone-sonar-box', repository, sonarDiscovery);
+            await loadData();
+            document.getElementById('repo-select').value = repository.id;
+            onRepoSelected();
+        }
+
+        function renderSonarDiscoveryBox(containerId, repo, discovery) {
+            const box = document.getElementById(containerId);
+            box.classList.remove('hidden');
+
+            if (!discovery || discovery.status === 'connected') {
+                box.innerHTML = `<div class="alert alert-ok">SonarCloud project connected: <strong>${repo.sonarProjectKey}</strong></div>`;
+                return;
+            }
+
+            const list = (discovery.candidates && discovery.candidates.length > 0)
+                ? discovery.candidates
+                : (discovery.allProjects || []);
+
+            const optionsHtml = list.map(p => `<option value="${p.key}">${p.name} (${p.key})</option>`).join('');
+            const selectHtml = list.length > 0
+                ? `<select id="${containerId}-select">${optionsHtml}</select><button class="btn" onclick="assignSonarProject('${repo.id}', '${containerId}')">Connect Selected Project</button>`
+                : '';
+
+            box.innerHTML = `
+                <div class="alert alert-warn">${discovery.message}</div>
+                ${selectHtml}
+                <button class="btn btn-secondary" onclick="retrySonarDiscovery('${repo.id}', '${containerId}')">Retry Discovery</button>
+                <button class="btn btn-secondary" onclick="document.getElementById('${containerId}').classList.add('hidden')">Connect Later</button>
+            `;
+        }
+
+        async function assignSonarProject(repoId, containerId) {
+            const projectKey = document.getElementById(`${containerId}-select`).value;
+            const res = await fetchJSON(`/api/repositories/${encodeURIComponent(repoId)}/sonar`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sonarProjectKey: projectKey })
+            });
+            if (res.ok) {
+                document.getElementById(containerId).innerHTML = `<div class="alert alert-ok">SonarCloud project connected: <strong>${projectKey}</strong></div>`;
+                await loadData();
+            }
+        }
+
+        async function retrySonarDiscovery(repoId, containerId) {
+            const res = await fetchJSON(`/api/repositories/${encodeURIComponent(repoId)}/sonar`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'rediscover' })
+            });
+            if (res.ok) {
+                renderSonarDiscoveryBox(containerId, res.data.repository, res.data.sonarDiscovery);
+                await loadData();
+            }
+        }
+
+        async function controlRun(action) {
+            const body = { action };
+            if (action === 'start') {
+                body.repositoryId = document.getElementById('repo-select').value;
+                body.mode = document.getElementById('mode-select').value;
+                if (!body.repositoryId) return alert('Select a repository first.');
+            }
+            const res = await fetchJSON('/api/control', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body)
+            });
+            if (!res.ok) alert(res.data?.error || 'Control action failed');
+            loadData();
+        }
+
+        function downloadLogs() {
+            const logs = document.getElementById('logs-container').innerText;
+            const blob = new Blob([logs], { type: 'text/plain' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url; a.download = 'logs.txt'; a.click();
+        }
+
+        setInterval(loadData, 3000);
+        loadData();
+    </script>
+</body>
+</html>
