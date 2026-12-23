@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { JsonObject } from '@future-agi/omega-core';
 import { tool } from '@future-agi/omega-core/framework';
 import { logger } from '../logging/run-logger.js';
+import { resolveNpmInvocation } from '../services/exec-resolver.js';
 import { RepairLedger } from '../state/repair-ledger.js';
 import type { FixerOutput } from './fixer.agent.js';
 
@@ -150,9 +151,10 @@ async function recordVerificationOutcome(
 
 function runNpmScript(cwd: string, args: string[]): Promise<CommandResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn('npm', args, {
+    const { executable, execArgs } = resolveNpmInvocation(args);
+    const child = spawn(executable, execArgs, {
       cwd,
-      shell: process.platform === 'win32',
+      shell: false,
       windowsHide: true,
       stdio: 'ignore',
     });

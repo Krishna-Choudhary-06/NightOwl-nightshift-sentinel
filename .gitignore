@@ -6,3 +6,5 @@ dist/
 state/repositories.json
 state/repair-ledger.json
 runs/failures/
+crash-recovery-debug.log
+jest-full.log

@@ -1,12 +1,14 @@
 import path from 'node:path';
 import { config } from '../config/env.js';
 import { SonarClient } from '../integrations/sonar.client.js';
+import { RunFileLogger } from '../logging/run-file-logger.js';
 import { IssuePolicy } from '../safety/issue-policy.js';
+import { runContinuousRepairWorker } from '../services/continuous-worker.js';
+import { recoverInterruptedRuns } from '../services/crash-recovery.js';
 import { cloneGitHubRepository, inspectLocalRepository } from '../services/git-repo-inspector.js';
 import { LocalFolderBrowser } from '../services/local-folder-browser.js';
 import { RegisteredRepository, RepositoryRegistry } from '../services/repository-registry.js';
 import { RepairLedger } from '../state/repair-ledger.js';
-import { runAutonomousRepairForRepository } from '../services/repair-runner.js';
 
 interface Request {
     url?: string;
@@ -57,6 +59,24 @@ export class NightOwlServer {
     ];
 
     private initPromise: Promise<void> | null = null;
+    private activeWorkerPromise: Promise<void> | null = null;
+    private sonarIssueCache: Map<string, { fetchedAt: number; issues: any[] }> = new Map();
+    private readonly sonarCacheTtlMs = 30_000;
+
+    private async getCachedIssues(projectKey: string, organization: string | null): Promise<any[]> {
+        const now = Date.now();
+        const cached = this.sonarIssueCache.get(projectKey);
+        if (cached && now - cached.fetchedAt < this.sonarCacheTtlMs) {
+            return cached.issues;
+        }
+        const client = new SonarClient({
+            projectKey,
+            organization: organization || undefined,
+        });
+        const issues = await client.getUnresolvedIssues(projectKey);
+        this.sonarIssueCache.set(projectKey, { fetchedAt: now, issues });
+        return issues;
+    }
 
     constructor(options: {
         registryPath?: string;
@@ -76,9 +96,24 @@ export class NightOwlServer {
         this.browser = new LocalFolderBrowser(this.allowedRoots);
     }
 
+    async waitForActiveRun(): Promise<void> {
+        if (this.activeWorkerPromise) {
+            await this.activeWorkerPromise;
+        }
+    }
+
     private ensureInit(): Promise<void> {
         if (!this.initPromise) {
-            this.initPromise = this.registry.init().catch(() => {});
+            this.initPromise = this.registry
+                .init()
+                .then(() =>
+                    recoverInterruptedRuns({
+                        ledger: this.ledger,
+                        onLog: (msg, lvl) => this.addLog(msg, lvl),
+                    })
+                )
+                .then(() => undefined)
+                .catch(() => {});
         }
         return this.initPromise;
     }
@@ -323,11 +358,7 @@ export class NightOwlServer {
                 let issues: any[] = [];
                 if (selectedRepo?.sonarProjectKey) {
                     try {
-                        const client = new SonarClient({
-                            projectKey: selectedRepo.sonarProjectKey,
-                            organization: selectedRepo.sonarOrganization || undefined,
-                        });
-                        issues = await client.getUnresolvedIssues(selectedRepo.sonarProjectKey);
+                        issues = await this.getCachedIssues(selectedRepo.sonarProjectKey, selectedRepo.sonarOrganization);
                     } catch (e: any) {
                         this.addLog(`SonarQube fetch error for ${selectedRepo.name}: ${e.message}`, 'WARN');
                     }
@@ -371,11 +402,7 @@ export class NightOwlServer {
                     return;
                 }
                 try {
-                    const client = new SonarClient({
-                        projectKey: selectedRepo.sonarProjectKey,
-                        organization: selectedRepo.sonarOrganization || undefined,
-                    });
-                    const issues = await client.getUnresolvedIssues(selectedRepo.sonarProjectKey);
+                    const issues = await this.getCachedIssues(selectedRepo.sonarProjectKey, selectedRepo.sonarOrganization);
                     const results = issues.map(issue => {
                         const triage = IssuePolicy.triage(issue);
                         return {
@@ -394,6 +421,10 @@ export class NightOwlServer {
             } else if (urlPath === '/api/control') {
                 const action = req.body?.action;
                 if (action === 'start') {
+                    if (this.runStatus.active || this.runStatus.state === 'RUNNING' || this.runStatus.state === 'PAUSED') {
+                        res.status(409).json({ error: 'A repair run is already active or paused. Stop it before starting a new run.' });
+                        return;
+                    }
                     const repoId = req.body?.repositoryId;
                     const repo = repoId ? this.registry.getRepository(repoId) : undefined;
                     if (!repo) {
@@ -410,9 +441,10 @@ export class NightOwlServer {
                         return;
                     }
 
+                    const runId = `run-${Date.now()}`;
                     this.runStatus = {
                         active: true,
-                        runId: `run-${Date.now()}`,
+                        runId,
                         state: 'RUNNING',
                         currentIssue: null,
                         stage: 'DISCOVERY',
@@ -422,12 +454,16 @@ export class NightOwlServer {
                         maxConcurrent: req.body?.maxConcurrent || 1,
                         durationHours: req.body?.durationHours || 6,
                     };
-                    this.addLog(`Run started: ${this.runStatus.runId} on ${repo.name} (${mode})`, 'INFO');
+                    this.addLog(`Run started: ${runId} on ${repo.name} (${mode})`, 'INFO');
 
-                    // Execute pipeline asynchronously without blocking HTTP response
-                    runAutonomousRepairForRepository(repo, {
-                        runId: this.runStatus.runId || undefined,
+                    // Execute continuous worker asynchronously without blocking HTTP response
+                    this.activeWorkerPromise = runContinuousRepairWorker({
+                        runId,
+                        repository: repo,
                         mode,
+                        maxRepairsPerRun: req.body?.maxRepairsPerRun || config.maxRepairsPerRun,
+                        pollIntervalMinutes: req.body?.pollIntervalMinutes || config.pollIntervalMinutes,
+                        durationHours: this.runStatus.durationHours,
                         onLog: (msg, level) => this.addLog(msg, level),
                         onStage: (stage, currentIssue) => {
                             this.runStatus.stage = stage;
@@ -465,6 +501,11 @@ export class NightOwlServer {
                 }
                 res.json({ success: true, runStatus: this.runStatus });
             } else if (urlPath === '/api/logs') {
+                const runId = parsedUrl.searchParams.get('runId');
+                if (runId) {
+                    res.json(RunFileLogger.readRunLog(runId));
+                    return;
+                }
                 res.json(this.logs);
             } else {
                 res.status(404).json({ error: 'Not Found' });
