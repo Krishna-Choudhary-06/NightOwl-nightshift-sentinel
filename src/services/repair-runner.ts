@@ -1,21 +1,27 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { FixerOutput } from '../agents/fixer.agent.js';
+import type { VerifierOutput } from '../agents/verifier.agent.js';
+import { GitRunner } from '../integrations/git.runner.js';
 import { SonarClient } from '../integrations/sonar.client.js';
-import { TirionResult, TirionRunner } from '../integrations/tirion.runner.js';
 import { logger } from '../logging/run-logger.js';
 import { IssuePolicy } from '../safety/issue-policy.js';
 import { RepairLedger } from '../state/repair-ledger.js';
+import { createNightlyWorkflow, runNightlyWorkflow } from '../workflows/nightly.workflow.js';
 import { resolveGitExecutable } from './exec-resolver.js';
 import { GitHubPublisher } from './github-publisher.js';
 import { RegisteredRepository } from './repository-registry.js';
-import { VerificationResult, VerificationService } from './verification-service.js';
-import { WorktreeManager } from './worktree-manager.js';
 
 export interface AutonomousRepairOptions {
   runId?: string;
   mode?: 'SIMULATION' | 'REAL';
   maxRepairs?: number;
+  stateDirectory?: string;
+  ledgerPath?: string;
+  sonarClient?: SonarClient;
+  workflow?: ReturnType<typeof createNightlyWorkflow>;
+  publisher?: GitHubPublisher;
   onLog?: (message: string, level?: 'INFO' | 'WARN' | 'ERROR', meta?: { event?: string; agent?: string; issueKey?: string | null; result?: string | null }) => void;
   onStage?: (stage: string, currentIssue?: string | null) => void;
   shouldStop?: () => boolean;
@@ -56,8 +62,8 @@ function saveFailureEvidence(params: {
   branchName: string;
   worktreePath: string;
   reason: string;
-  tirionResult?: TirionResult;
-  verification?: VerificationResult;
+  fixerOutput?: FixerOutput;
+  verifierOutput?: VerifierOutput;
 }): string | null {
   try {
     const safeRun = params.runId.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -99,18 +105,18 @@ function saveFailureEvidence(params: {
       'utf8'
     );
 
-    if (params.tirionResult) {
+    if (params.fixerOutput) {
       fs.writeFileSync(
         path.join(evidenceDir, 'tirion-output.json'),
-        JSON.stringify(params.tirionResult, null, 2),
+        JSON.stringify(params.fixerOutput, null, 2),
         'utf8'
       );
     }
 
-    if (params.verification) {
+    if (params.verifierOutput) {
       fs.writeFileSync(
         path.join(evidenceDir, 'verification-output.json'),
-        JSON.stringify(params.verification, null, 2),
+        JSON.stringify(params.verifierOutput, null, 2),
         'utf8'
       );
     }
@@ -125,6 +131,20 @@ function saveFailureEvidence(params: {
   } catch {
     return null;
   }
+}
+
+function extractStepContent<T>(
+  step: { output?: unknown; toolResult?: { content?: unknown } } | undefined
+): T | undefined {
+  if (!step) return undefined;
+  if (step.toolResult && step.toolResult.content !== undefined) {
+    return step.toolResult.content as T;
+  }
+  const out = step.output as { content?: unknown } | undefined;
+  if (out && typeof out === 'object' && 'content' in out && out.content !== undefined) {
+    return out.content as T;
+  }
+  return step.output as T | undefined;
 }
 
 export async function runAutonomousRepairForRepository(
@@ -158,11 +178,15 @@ export async function runAutonomousRepairForRepository(
     throw new Error(`Repository "${repo.name}" has no GitHub remote configured for Real Repair publishing.`);
   }
 
-  const ledger = new RepairLedger(path.resolve(process.cwd(), 'state', 'repair-ledger.json'));
-  const client = new SonarClient({
-    projectKey: repo.sonarProjectKey,
-    organization: repo.sonarOrganization || undefined,
-  });
+  const stateDirectory = path.resolve(options.stateDirectory ?? path.join(process.cwd(), 'state'));
+  const ledgerPath = path.resolve(options.ledgerPath ?? path.join(stateDirectory, 'repair-ledger.json'));
+  const ledger = new RepairLedger(ledgerPath);
+  const client =
+    options.sonarClient ??
+    new SonarClient({
+      projectKey: repo.sonarProjectKey,
+      organization: repo.sonarOrganization || undefined,
+    });
 
   options.onStage?.('DISCOVERY', null);
   const issues = await client.getUnresolvedIssues(repo.sonarProjectKey);
@@ -227,190 +251,152 @@ export async function runAutonomousRepairForRepository(
       continue;
     }
 
-    const branchName = `fix-${issue.key}`;
-    const manager = new WorktreeManager();
-    const worktreePath = manager.createWorktree(repo.localPath, branchName, {
-      baseCommitSha: baseCommit !== 'HEAD' && baseCommit !== 'UNBORN' ? baseCommit : undefined,
-    });
-    emitEvent('WORKTREE_CREATED', issue.key, `branch=${branchName} worktreePath="${worktreePath}"`);
-
-    let tirionResult: TirionResult | undefined;
-    let verification: VerificationResult | undefined;
-
-    await ledger.record({
-      issueKey: issue.key,
-      baseCommitSha: baseCommit,
-      status: 'started',
-      repositoryPath: repo.localPath,
-      worktreePath,
-      branchName,
-      changedFiles: [],
-      reason: 'Repair started.',
-    });
+    let fixerOutput: FixerOutput | undefined;
+    let verifierOutput: VerifierOutput | undefined;
 
     try {
       repairsAttemptedInPass++;
-      emitEvent('TIRION_STARTED', issue.key, `worktreePath="${worktreePath}"`, 'INFO', 'fixer', 'started');
-      tirionInvokedCount++;
-      const tirion = new TirionRunner({
-        fallbackModel: 'gemini-3.5-flash-lite',
-        maxRetries: 2,
-        initialBackoffMs: 2000,
-        maxBackoffMs: 15000,
-        perAttemptTimeoutSeconds: 120,
+      const safeThreadSuffix = `${runId}-${issue.key}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const threadId = `nightowl-dashboard-${safeThreadSuffix}`;
+
+      options.onStage?.('OMEGA_WORKFLOW', issue.key);
+      emitEvent('OMEGA_WORKFLOW_STARTED', issue.key, `threadId=${threadId}`, 'INFO', 'omega', 'started');
+
+      const workflowResult = await runNightlyWorkflow(repo.localPath, {
+        stateDirectory,
+        workflow: options.workflow,
+        threadId,
+        baseCommitSha: baseCommit,
+        ledgerPath,
+        approvedIssueKey: issue.key,
+        sonarProjectKey: repo.sonarProjectKey,
+        sonarOrganization: repo.sonarOrganization || undefined,
+        onEvent: async (event) => {
+          if (event.kind === 'workflow.step.started') {
+            if (event.nodeId === 'scout') {
+              emitEvent('OMEGA_STEP_STARTED', issue.key, 'step=scout', 'INFO', 'scout', 'started');
+            } else if (event.nodeId === 'fixer') {
+              options.onStage?.('REPAIRING', issue.key);
+              emitEvent('TIRION_STARTED', issue.key, 'step=fixer', 'INFO', 'fixer', 'started');
+            } else if (event.nodeId === 'verifier') {
+              options.onStage?.('VERIFYING', issue.key);
+              emitEvent('VERIFICATION_STARTED', issue.key, 'step=verifier', 'INFO', 'verifier', 'started');
+            }
+          } else if (event.kind === 'workflow.step.finished') {
+            emitEvent(
+              'OMEGA_STEP_FINISHED',
+              issue.key,
+              `step=${event.nodeId ?? 'unknown'}`,
+              'INFO',
+              event.nodeId ?? 'omega',
+              'finished'
+            );
+          } else if (event.kind === 'workflow.step.failed') {
+            const stepErr = (event as { error?: unknown }).error;
+            const errText = stepErr instanceof Error ? stepErr.message : stepErr ? JSON.stringify(stepErr) : 'unknown';
+            emitEvent(
+              'OMEGA_STEP_FAILED',
+              issue.key,
+              `step=${event.nodeId ?? 'unknown'} error=${errText}`,
+              'ERROR',
+              event.nodeId ?? 'omega',
+              'failed'
+            );
+          }
+        },
       });
-      tirionResult = await tirion.run(
-        `Fix sonar issue ${issue.key} (${issue.rule}) in ${issue.file}:${issue.line}: ${issue.message}. Leave your edits in the working tree; do not run git commit or git push.`,
-        worktreePath,
-        300,
-        `${issue.key}@${baseCommit}`
-      );
+
       emitEvent(
-        'TIRION_COMPLETED',
+        'OMEGA_WORKFLOW_FINISHED',
         issue.key,
-        `exitCode=${tirionResult.exitCode} attempts=${tirionResult.attempts ?? 1} model=${tirionResult.modelUsed ?? '<default>'}`
+        `workflowRunId=${workflowResult.id} status=${workflowResult.status}`,
+        workflowResult.status === 'succeeded' ? 'INFO' : 'WARN',
+        'omega',
+        workflowResult.status
       );
 
-      // Remove ephemeral tirion-result.json before verification/publishing so it doesn't pollute git status
-      const tirionResultFile = path.join(worktreePath, 'tirion-result.json');
-      if (fs.existsSync(tirionResultFile)) {
-        fs.rmSync(tirionResultFile, { force: true });
+      fixerOutput = extractStepContent<FixerOutput>(workflowResult.steps.find(s => s.nodeId === 'fixer'));
+      verifierOutput = extractStepContent<VerifierOutput>(workflowResult.steps.find(s => s.nodeId === 'verifier'));
+
+      if (fixerOutput && fixerOutput.status !== 'skipped' && !fixerOutput.reusedExistingResult) {
+        tirionInvokedCount++;
+        const changedCount = Array.isArray(fixerOutput.changedFiles) ? fixerOutput.changedFiles.length : 0;
+        emitEvent(
+          'TIRION_COMPLETED',
+          issue.key,
+          `status=${fixerOutput.status} changedFiles=${changedCount}`,
+          fixerOutput.success ? 'INFO' : 'WARN',
+          'fixer',
+          fixerOutput.status
+        );
       }
 
-      if (tirionResult.exitCode !== 0) {
-        const failReason = `Tirion exited with code ${tirionResult.exitCode}`;
-        saveFailureEvidence({
-          runId,
-          repositoryId: repo.id,
-          issueKey: issue.key,
-          baseCommit,
-          branchName,
-          worktreePath,
-          reason: failReason,
-          tirionResult,
-        });
-        emitEvent('PUBLISH_SKIPPED', issue.key, `reason="${failReason}"`, 'WARN');
-        await ledger.record({
-          issueKey: issue.key,
-          baseCommitSha: baseCommit,
-          status: 'failed',
-          repositoryPath: repo.localPath,
-          worktreePath: null,
-          branchName,
-          changedFiles: [],
-          reason: failReason,
-        });
-        continue;
-      }
-
-      options.onStage?.('VERIFYING', issue.key);
-      emitEvent('VERIFICATION_STARTED', issue.key, `worktreePath="${worktreePath}"`);
-      const verifier = new VerificationService();
-      verification = await verifier.verify(repo.localPath, worktreePath, issue, {
-        onTestStart: () => emitEvent('TEST_COMMAND_STARTED', issue.key, 'command="npm test"'),
-        onTestComplete: r =>
-          emitEvent(
-            'TEST_COMMAND_COMPLETED',
-            issue.key,
-            `started=${r.commandStarted} exitCode=${r.exitCode}`
-          ),
-        onBuildStart: () => emitEvent('BUILD_COMMAND_STARTED', issue.key, 'command="npm run build"'),
-        onBuildComplete: r =>
-          emitEvent(
-            'BUILD_COMMAND_COMPLETED',
-            issue.key,
-            `started=${r.commandStarted} exitCode=${r.exitCode}`
-          ),
-      });
-
-      let committedFiles: string[] = [];
-      try {
-        const committedRaw = execFileSync(resolveGitExecutable(), ['diff', '--name-only', `${baseCommit}..HEAD`], {
-          cwd: worktreePath,
-          encoding: 'utf8',
-        });
-        committedFiles = committedRaw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-      } catch {
-        committedFiles = [];
-      }
-
-      const approvedFiles = Array.from(
-        new Set([...verification.changedFiles, ...committedFiles].filter(f => f !== 'tirion-result.json'))
-      );
-
-      if (!verification.verified || approvedFiles.length === 0) {
-        const failReason = !verification.verified
-          ? verification.reason
-          : 'No code changes produced by Tirion';
-        emitEvent('VERIFICATION_FAILED', issue.key, `reason="${failReason}"`, 'WARN');
-        const evidenceDir = saveFailureEvidence({
-          runId,
-          repositoryId: repo.id,
-          issueKey: issue.key,
-          baseCommit,
-          branchName,
-          worktreePath,
-          reason: failReason,
-          tirionResult,
-          verification,
-        });
-        if (evidenceDir) {
-          emitEvent('FAILURE_EVIDENCE_SAVED', issue.key, `path="${evidenceDir}"`, 'WARN');
+      if (fixerOutput?.worktreePath) {
+        const tirionResultFile = path.join(fixerOutput.worktreePath, 'tirion-result.json');
+        if (fs.existsSync(tirionResultFile)) {
+          fs.rmSync(tirionResultFile, { force: true });
         }
-        emitEvent('PUBLISH_SKIPPED', issue.key, `reason="${failReason}"`, 'WARN');
-        await ledger.record({
-          issueKey: issue.key,
-          baseCommitSha: baseCommit,
-          status: 'failed',
-          repositoryPath: repo.localPath,
-          worktreePath: null,
-          branchName,
-          changedFiles: approvedFiles,
-          buildExitCode: verification.buildExitCode ?? null,
-          testExitCode: verification.testExitCode ?? null,
-          reason: failReason,
-        });
+      }
+
+      const approvedFiles = (fixerOutput?.changedFiles ?? []).filter(f => f !== 'tirion-result.json');
+      const workflowVerified =
+        workflowResult.status === 'succeeded' &&
+        Boolean(fixerOutput?.success) &&
+        Boolean(verifierOutput?.localChecksPassed) &&
+        Boolean(fixerOutput?.worktreePath) &&
+        Boolean(fixerOutput?.branchName) &&
+        approvedFiles.length > 0;
+
+      if (!workflowVerified) {
+        const failReason =
+          verifierOutput?.reason ||
+          fixerOutput?.reason ||
+          workflowResult.statusReason ||
+          'Omega workflow did not produce a verified repair';
+        emitEvent('VERIFICATION_FAILED', issue.key, `reason="${failReason}"`, 'WARN', 'verifier', 'failed');
+        if (fixerOutput?.worktreePath) {
+          const evidenceDir = saveFailureEvidence({
+            runId,
+            repositoryId: repo.id,
+            issueKey: issue.key,
+            baseCommit,
+            branchName: fixerOutput.branchName ?? `fix-${issue.key}`,
+            worktreePath: fixerOutput.worktreePath,
+            reason: failReason,
+            fixerOutput,
+            verifierOutput,
+          });
+          if (evidenceDir) {
+            emitEvent('FAILURE_EVIDENCE_SAVED', issue.key, `path="${evidenceDir}"`, 'WARN', 'verifier', 'saved');
+          }
+        }
+        emitEvent('PUBLISH_SKIPPED', issue.key, `reason="${failReason}"`, 'WARN', 'publisher', 'skipped');
         continue;
       }
 
       verifiedCount++;
-      emitEvent('VERIFICATION_PASSED', issue.key, `changedFiles=${approvedFiles.length}`);
+      emitEvent('VERIFICATION_PASSED', issue.key, `changedFiles=${approvedFiles.length}`, 'INFO', 'verifier', 'passed');
 
-      await ledger.record({
-        issueKey: issue.key,
-        baseCommitSha: baseCommit,
-        status: 'changed',
-        repositoryPath: repo.localPath,
-        worktreePath,
-        branchName,
-        changedFiles: approvedFiles,
-        buildExitCode: verification.buildExitCode ?? null,
-        testExitCode: verification.testExitCode ?? null,
-        reason: verification.reason,
-      });
+      const worktreePath = fixerOutput!.worktreePath!;
+      const branchName = fixerOutput!.branchName!;
 
       options.onStage?.('PUBLISHING', issue.key);
-      emitEvent('PUBLISH_STARTED', issue.key, `branch=${branchName}`);
-      const publisher = new GitHubPublisher();
+      emitEvent('PUBLISH_STARTED', issue.key, `branch=${branchName}`, 'INFO', 'publisher', 'started');
+      const publisher = options.publisher ?? new GitHubPublisher();
       const publication = await publisher.publish(worktreePath, branchName, approvedFiles);
 
       if (publication.published) {
         publishedCount++;
-        emitEvent('PUBLISH_COMPLETED', issue.key, `branch=${branchName}`);
-        await ledger.record({
-          issueKey: issue.key,
-          baseCommitSha: baseCommit,
-          status: 'local_checks_passed',
-          repositoryPath: repo.localPath,
-          worktreePath: null,
-          branchName,
-          changedFiles: approvedFiles,
-          buildExitCode: verification.buildExitCode ?? null,
-          testExitCode: verification.testExitCode ?? null,
-          reason: publication.reason || 'Published',
-        });
+        emitEvent('PUBLISH_COMPLETED', issue.key, `branch=${branchName}`, 'INFO', 'publisher', 'published');
       } else {
-        emitEvent('PUBLISH_FAILED', issue.key, `branch=${branchName} reason="${publication.reason || 'Unknown'}"`, 'ERROR');
+        emitEvent(
+          'PUBLISH_FAILED',
+          issue.key,
+          `branch=${branchName} reason="${publication.reason || 'Unknown'}"`,
+          'ERROR',
+          'publisher',
+          'failed'
+        );
         saveFailureEvidence({
           runId,
           repositoryId: repo.id,
@@ -419,8 +405,8 @@ export async function runAutonomousRepairForRepository(
           branchName,
           worktreePath,
           reason: publication.reason || 'Publish failed',
-          tirionResult,
-          verification,
+          fixerOutput,
+          verifierOutput,
         });
         await ledger.record({
           issueKey: issue.key,
@@ -430,16 +416,22 @@ export async function runAutonomousRepairForRepository(
           worktreePath: null,
           branchName,
           changedFiles: approvedFiles,
-          buildExitCode: verification.buildExitCode ?? null,
-          testExitCode: verification.testExitCode ?? null,
+          buildExitCode: verifierOutput?.buildExitCode ?? null,
+          testExitCode: verifierOutput?.testExitCode ?? null,
           reason: publication.reason || 'Publish failed',
         });
       }
     } finally {
-      try {
-        manager.cleanupWorktree(repo.localPath, worktreePath, branchName, true);
-      } catch (cleanupErr: any) {
-        emitEvent('WORKTREE_CLEANUP_WARN', issue.key, `error="${cleanupErr?.message}"`, 'WARN');
+      if (fixerOutput?.worktreePath && fixerOutput?.branchName) {
+        try {
+          new GitRunner(repo.localPath).cleanupWorktree(
+            fixerOutput.worktreePath,
+            fixerOutput.branchName,
+            true
+          );
+        } catch (cleanupErr: any) {
+          emitEvent('WORKTREE_CLEANUP_WARN', issue.key, `error="${cleanupErr?.message}"`, 'WARN');
+        }
       }
     }
   }

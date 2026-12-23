@@ -24,6 +24,8 @@ export interface RunNightlyWorkflowOptions {
   baseCommitSha?: string;
   ledgerPath?: string;
   approvedIssueKey?: string;
+  sonarProjectKey?: string;
+  sonarOrganization?: string;
   maxCheckpoints?: number;
   onEvent?: NightlyWorkflowEventHandler;
 }
@@ -66,6 +68,7 @@ export async function runNightlyWorkflow(
 
   const storePath = path.join(stateDirectory, 'nightowl-workflows.json');
   await initializeStoreFile(storePath);
+  await initializeStoreFile(`${storePath}.checkpoints.jsonl`, '');
 
   const repositoryId = createHash('sha256').update(resolvedRepositoryPath.toLowerCase()).digest('hex');
   const approvedIssueKey = options.approvedIssueKey?.trim();
@@ -96,6 +99,8 @@ export async function runNightlyWorkflow(
     baseCommitSha,
     ledgerPath,
     ...(approvedIssueKey ? { approvedIssueKey } : {}),
+    ...(options.sonarProjectKey ? { sonarProjectKey: options.sonarProjectKey } : {}),
+    ...(options.sonarOrganization ? { sonarOrganization: options.sonarOrganization } : {}),
   };
   logger.info('Omega workflow starting.', {
     threadId,

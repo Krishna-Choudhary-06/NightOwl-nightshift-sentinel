@@ -60,11 +60,13 @@ export class GitRunner {
       .map((line) => line.slice(3));
   }
 
-  cleanupWorktree(pathName: string, branchName: string): void {
+  cleanupWorktree(pathName: string, branchName: string, force: boolean = false): void {
     const gitBin = resolveGitExecutable();
     const fullPath = path.resolve(this.baseDir, pathName);
     logger.info(`Removing clean worktree for branch ${branchName}`);
-    execFileSync(gitBin, ['worktree', 'remove', fullPath], { cwd: this.baseDir });
-    execFileSync(gitBin, ['branch', '-d', branchName], { cwd: this.baseDir });
+    const removeArgs = force ? ['worktree', 'remove', '--force', fullPath] : ['worktree', 'remove', fullPath];
+    const branchArgs = force ? ['branch', '-D', branchName] : ['branch', '-d', branchName];
+    execFileSync(gitBin, removeArgs, { cwd: this.baseDir });
+    execFileSync(gitBin, branchArgs, { cwd: this.baseDir });
   }
 }

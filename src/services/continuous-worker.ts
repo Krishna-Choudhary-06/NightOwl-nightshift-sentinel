@@ -1,6 +1,6 @@
 import { RunFileLogger } from '../logging/run-file-logger.js';
 import { RegisteredRepository } from './repository-registry.js';
-import { runAutonomousRepairForRepository, RunSummary } from './repair-runner.js';
+import { AutonomousRepairOptions, runAutonomousRepairForRepository, RunSummary } from './repair-runner.js';
 
 export interface ContinuousWorkerOptions {
   runId: string;
@@ -10,6 +10,7 @@ export interface ContinuousWorkerOptions {
   pollIntervalMinutes: number;
   durationHours: number;
   runsDir?: string;
+  repairOptions?: Partial<AutonomousRepairOptions>;
   onLog?: (message: string, level?: 'INFO' | 'WARN' | 'ERROR') => void;
   onStage?: (stage: string, currentIssue?: string | null) => void;
   shouldStop: () => boolean;
@@ -96,6 +97,7 @@ export async function runContinuousRepairWorker(options: ContinuousWorkerOptions
     }
 
     const summary: RunSummary = await runPass(options.repository, {
+      ...options.repairOptions,
       runId: options.runId,
       mode: options.mode,
       maxRepairs: options.mode === 'REAL' ? remainingRepairs : undefined,
