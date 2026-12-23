@@ -16,7 +16,7 @@ describe('resolveTirionExecutable', () => {
 
   test('valid absolute path returns path', () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightowl-tirion-'));
-    const executable = path.join(tempDir, 'tirion');
+    const executable = path.join(tempDir, process.platform === 'win32' ? 'tirion.exe' : 'tirion');
     fs.writeFileSync(executable, '#!/bin/sh\nexit 0\n');
     fs.chmodSync(executable, 0o755);
     process.env.TIRION_EXECUTABLE = executable;

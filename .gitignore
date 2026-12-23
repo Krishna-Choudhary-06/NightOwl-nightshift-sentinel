@@ -3,3 +3,6 @@ dist/
 .env
 .nightowl/
 /state/
+state/repositories.json
+state/repair-ledger.json
+runs/failures/
